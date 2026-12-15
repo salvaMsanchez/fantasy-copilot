@@ -118,6 +118,8 @@ def main(argv: list[str] | None = None, servicios: Servicios | None = None) -> i
             _ingesta(argumentos.jornada, argumentos.temporada, servicios)
         elif argumentos.comando == "evaluar":
             _evaluar(servicios)
+        elif argumentos.comando == "migrar":
+            _migrar()
         else:
             _recomendar(argumentos.jornada, argumentos.temporada, argumentos.plantilla, servicios)
     except (_ErrorComando, *ERRORES_PREVISTOS) as error:
@@ -141,6 +143,7 @@ def _parser() -> argparse.ArgumentParser:
             "--temporada", type=int, required=True, help="Año en que empieza la temporada"
         )
     recomendar.add_argument("--plantilla", type=Path, required=True)
+    subcomandos.add_parser("migrar", help="Crea o actualiza el esquema de la base de datos")
     subcomandos.add_parser(
         "evaluar", help="Evalúa el pipeline con los conjuntos etiquetados y escribe un informe"
     )
@@ -263,6 +266,16 @@ def _recomendar(jornada: int, temporada: int, ruta_plantilla: Path, servicios: S
         for advertencia in recomendacion["advertencias"]:
             print(f"- {advertencia}")
     print(f"\nResumen: {recomendacion['resumen']}")
+
+
+def _migrar() -> None:
+    from fantasy_copilot.bd import ErrorConexion, migrar
+
+    try:
+        migrar(cargar_configuracion().bd_url)
+    except ErrorConexion as error:
+        raise _ErrorComando(str(error)) from None
+    print("El esquema de la base de datos está al día")
 
 
 def _evaluar(servicios: Servicios) -> None:

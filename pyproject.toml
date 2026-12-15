@@ -9,14 +9,17 @@ description = "Recomienda alineaciones de LaLiga Fantasy a partir de transcripci
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "alembic>=1.13",
     "anthropic>=2.21",
     "beautifulsoup4>=4.12",
     "chromadb>=1.0",
     "google-api-python-client>=2.0",
     "openai>=1.45",
+    "psycopg[binary]>=3.2",
     "python-dotenv>=1.0",
     "rapidfuzz>=3.0",
     "requests>=2.31",
+    "sqlalchemy>=2.0",
     "youtube-transcript-api==1.2.4",
 ]
 

@@ -54,6 +54,7 @@ Postgres con pgvector corre en un contenedor. Desde la raíz del repositorio:
 colima start          # solo con Colima, antes de cualquier comando de docker
 docker compose up -d  # levanta Postgres en localhost:5432
 docker compose down   # lo para y conserva los datos
+fantasy-copilot migrar  # crea o actualiza el esquema; repetirlo no cambia nada
 ```
 
 Crea dos bases, `fantasy` (de trabajo) y `fantasy_tests` (solo para los tests), con el usuario `fantasy` y la contraseña `fantasy`, que son credenciales de desarrollo. Los datos se guardan en un volumen y sobreviven a `docker compose down`. `docker compose down -v` borra el volumen, y al volver a levantarla las dos bases se crean vacías.
@@ -70,6 +71,8 @@ Se leen del entorno o del fichero `.env` del directorio desde el que se ejecuta 
 | `YOUTUBE_API_KEY` | Sí, para `ingesta` | Búsqueda de vídeos | — |
 | `WEBSHARE_PROXY_USERNAME` | No | Proxy para las transcripciones; se definen las dos o ninguna | — |
 | `WEBSHARE_PROXY_PASSWORD` | No | Proxy para las transcripciones; se definen las dos o ninguna | — |
+| `FANTASY_BD_URL` | No | Base de datos de trabajo | `postgresql+psycopg://fantasy:fantasy@localhost:5432/fantasy` |
+| `FANTASY_BD_TESTS_URL` | No | Base de los tests de base de datos; sin ella, esos tests se saltan | — |
 | `FANTASY_DATOS_DIR` | No | Carpeta donde se guardan los datos | `datos` |
 | `FANTASY_MODELO_EXTRACCION` | No | Modelo que extrae los insights | `claude-sonnet-5-5` · `gpt-5.4-nano` |
 | `FANTASY_MODELO_NORMALIZACION` | No | Modelo que resuelve los nombres | `claude-sonnet-5-5` · `gpt-5.4-nano` |
@@ -169,6 +172,8 @@ pip install -e ".[dev,eval]"
 python -m pytest
 ruff check src tests
 ```
+
+Los tests de base de datos usan `FANTASY_BD_TESTS_URL` y nunca `FANTASY_BD_URL`, y vacían esa base en cada test: con `docker compose`, `postgresql+psycopg://fantasy:fantasy@localhost:5432/fantasy_tests`.
 
 ## Tecnologías
 

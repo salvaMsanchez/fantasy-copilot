@@ -9,6 +9,7 @@ from fantasy_copilot.proveedores import PROVEEDORES
 
 _SECRETAS = (
     "ANTHROPIC_API_KEY",
+    "FANTASY_BD_URL",
     "OPENAI_API_KEY",
     "YOUTUBE_API_KEY",
     "WEBSHARE_PROXY_USERNAME",
@@ -28,6 +29,9 @@ _MODELOS_POR_DEFECTO = {
         "agente": "gpt-5.4-mini",
     },
 }
+
+
+BD_URL_POR_DEFECTO = "postgresql+psycopg://fantasy:fantasy@localhost:5432/fantasy"
 
 
 class ErrorConfiguracion(Exception):
@@ -66,6 +70,10 @@ class Configuracion:
     modelo_agente: str
     modelo_embeddings: str
     _secretos: _Secretos = field(repr=False)
+
+    @property
+    def bd_url(self) -> str:
+        return self._secretos.get("FANTASY_BD_URL") or BD_URL_POR_DEFECTO
 
     @property
     def clave_anthropic(self) -> str:
