@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import anthropic_falso as falso
+import insights_en_base as en_base
 import openai
 import pytest
 from sqlalchemy import text
@@ -449,6 +450,26 @@ def normalizados(datos, jornada=JORNADA):
     return datos / str(TEMPORADA) / f"j{jornada}" / "insights_normalizados.json"
 
 
+def resueltos_en_base(jornada=JORNADA):
+    """(nombre transcrito, jugador, vídeo) de cada insight de la jornada que tiene jugador."""
+    filas = en_base.consultar(
+        os.environ["FANTASY_BD_URL"],
+        "SELECT i.nombre_transcrito, i.jugador_id, i.video_id FROM insight i"
+        " JOIN video v ON v.video_id = i.video_id"
+        " WHERE i.jugador_id IS NOT NULL AND v.temporada = :temporada AND v.jornada = :jornada"
+        " ORDER BY i.id",
+        {"temporada": TEMPORADA, "jornada": jornada},
+    )
+    return [(f["nombre_transcrito"], f["jugador_id"], f["video_id"]) for f in filas]
+
+
+def eliminados_en_base():
+    return en_base.consultar(
+        os.environ["FANTASY_BD_URL"],
+        "SELECT temporada, jornada, nombre, quote, motivo FROM nombre_eliminado ORDER BY nombre",
+    )
+
+
 def cifra(salida, etiqueta):
     """La cifra que acompaña a `etiqueta` en las últimas líneas de la salida.
 
@@ -497,14 +518,14 @@ def test_la_ingesta_empieza_con_el_aviso_de_origen_y_uso_de_los_datos(capsys):
 
 
 def test_la_ingesta_deja_los_insights_resueltos_contra_la_lista_oficial_de_transfermarkt(
-    capsys, datos
+    capsys,
 ):
     resultado = ingesta(capsys)
 
     assert resultado.codigo == 0
-    guardados = json.loads(normalizados(datos).read_text(encoding="utf-8"))
-    resueltos = [(i["nombre_transcrito"], i["jugador_id"]) for i in guardados]
-    assert resueltos == [("Rafiña", "411295")]
+    assert [(nombre, jugador) for nombre, jugador, _ in resueltos_en_base()] == [
+        ("Rafiña", "411295")
+    ]
 
 
 def test_el_resumen_de_la_ingesta_cuenta_videos_y_transcripciones_obtenidas_y_no_disponibles(
@@ -627,10 +648,10 @@ def test_la_recomendacion_resume_a_cada_jugador_con_sus_insights_normalizados(ca
 
 
 def test_una_segunda_ingesta_aprovecha_lo_guardado_sin_volver_a_consultar_los_servicios(
-    capsys, datos
+    capsys,
 ):
     ingesta(capsys)
-    primera = normalizados(datos).read_text(encoding="utf-8")
+    primera = (resueltos_en_base(), eliminados_en_base())
     sin_servicio = servicios(
         web=TransfermarktFalso(paginas={}),
         cliente_openai=OpenAIFalso(fallar=True),
@@ -639,7 +660,7 @@ def test_una_segunda_ingesta_aprovecha_lo_guardado_sin_volver_a_consultar_los_se
     resultado = ingesta(capsys, con=sin_servicio)
 
     assert resultado.codigo == 0
-    assert normalizados(datos).read_text(encoding="utf-8") == primera
+    assert (resueltos_en_base(), eliminados_en_base()) == primera
 
 
 def test_el_paquete_instala_el_comando_fantasy_copilot(tmp_path):
@@ -801,12 +822,11 @@ def ingesta_j8_tras_extraer_la_copia(capsys):
 
 
 def test_un_video_que_deja_de_extraerse_no_aporta_insights_normalizados_en_la_ingesta_siguiente(
-    capsys, datos
+    capsys,
 ):
     ingesta_j8_tras_extraer_la_copia(capsys)
 
-    guardados = json.loads(normalizados(datos, jornada="08").read_text(encoding="utf-8"))
-    assert {insight["fuente"]["video_id"] for insight in guardados} == {_id(PODCAST_J8)}
+    assert {video_id for _, _, video_id in resueltos_en_base(J8)} == {_id(PODCAST_J8)}
 
 
 def test_un_video_que_deja_de_extraerse_no_cuenta_en_los_insights_extraidos_del_resumen(capsys):
@@ -1001,14 +1021,14 @@ def test_con_anthropic_sin_clave_de_openai_el_comando_termina_con_error_que_la_n
 
 
 def test_con_anthropic_la_ingesta_deja_los_insights_resueltos_contra_la_lista_oficial(
-    capsys, datos, con_anthropic
+    capsys, con_anthropic
 ):
     resultado = ingesta(capsys, con=servicios_con_anthropic(anthropic_que_responde()))
 
     assert resultado.codigo == 0
-    guardados = json.loads(normalizados(datos).read_text(encoding="utf-8"))
-    resueltos = [(i["nombre_transcrito"], i["jugador_id"]) for i in guardados]
-    assert resueltos == [("Rafiña", "411295")]
+    assert [(nombre, jugador) for nombre, jugador, _ in resueltos_en_base()] == [
+        ("Rafiña", "411295")
+    ]
 
 
 def test_con_anthropic_y_sin_modelos_definidos_cada_etapa_pide_su_modelo_por_defecto(
@@ -1355,3 +1375,118 @@ def test_una_segunda_ingesta_da_las_mismas_cifras_de_videos_y_transcripciones_en
     primera = lanzar_ingesta()
 
     assert lanzar_ingesta() == primera == ([4, 3, 1], "Transcripciones duplicadas: 1")
+
+
+# --- Insights normalizados en la base ------------------------------------------------------------
+
+RAZON_J8 = "Raphinha llega en racha a la jornada 8"
+RAZON_J7 = "Raphinha ya brilló en la jornada 7"
+SIN_DATOS_J8 = (
+    "No hay datos de la jornada 8 de la temporada 2026: ejecuta antes fantasy-copilot ingesta "
+    "--jornada 8 --temporada 2026"
+)
+
+
+def test_tras_la_ingesta_no_quedan_ficheros_de_insights_normalizados_ni_de_nombres_eliminados(
+    capsys, datos
+):
+    ingesta_v1_v2(capsys)
+
+    carpeta = datos / str(TEMPORADA) / "j08"
+    nombres = ("insights_normalizados.json", "nombres_eliminados.json")
+    assert [nombre for nombre in nombres if (carpeta / nombre).exists()] == []
+
+
+def insight_de_raphinha(razon, jornada, jugador_id="411295"):
+    """Un insight de la base tal como lo deja la ingesta de la `jornada`: con jugador si se
+    resolvió su nombre, sin él si no."""
+    video_id = f"raphinha{jornada:02d}"
+    return {
+        **INSIGHT_RAFINA,
+        "razon_corta": razon,
+        "jugador": "Raphinha",
+        "jugador_id": jugador_id,
+        "equipo": "FC Barcelona",
+        "posicion": "Extremo izquierdo",
+        "nombre_transcrito": "Rafiña",
+        "fuente": {
+            "canal": "carrasco",
+            "video_id": video_id,
+            "titulo": f"J{jornada} onces probables",
+            "fecha": "2026-10-07",
+            "jornada": jornada,
+            "temporada": TEMPORADA,
+            "url": f"https://youtube.com/watch?v={video_id}",
+            "chunk": None,
+        },
+    }
+
+
+def guardar_en_base(*insights):
+    """Deja en la base la lista oficial y los insights, sin pasar por la ingesta."""
+    url = os.environ["FANTASY_BD_URL"]
+    en_base.guardar_jugadores(
+        url,
+        TEMPORADA,
+        [
+            {"id": identificador, "nombre": nombre, "posicion": posicion, "equipo": "FC Barcelona"}
+            for identificador, nombre, posicion in OFICIALES
+        ],
+    )
+    en_base.guardar_insights(url, list(insights))
+
+
+class OpenAIQueCuenta(OpenAIFalso):
+    """Como `OpenAIFalso`, y guarda cada petición y cada texto del que se pide un vector."""
+
+    def __init__(self):
+        super().__init__()
+        self.peticiones = 0
+        self.vectorizados = []
+
+    def _crear(self, **peticion):
+        self.peticiones += 1
+        return super()._crear(**peticion)
+
+    def _embeddings(self, *, model, input, **parametros):
+        self.peticiones += 1
+        self.vectorizados.extend([input] if isinstance(input, str) else list(input))
+        return super()._embeddings(model=model, input=input, **parametros)
+
+
+def recomendar_j8(capsys, carpeta, cliente):
+    con = servicios(cliente_openai=cliente)
+    return recomendar(capsys, escribir_plantilla(carpeta), jornada=J8, con=con)
+
+
+def test_recomendar_indexa_los_insights_normalizados_de_la_base_de_su_jornada_y_no_de_otras(
+    capsys, tmp_path
+):
+    guardar_en_base(insight_de_raphinha(RAZON_J8, J8), insight_de_raphinha(RAZON_J7, 7))
+    cliente = OpenAIQueCuenta()
+
+    recomendar_j8(capsys, tmp_path, cliente)
+
+    indexadas = {r for r in (RAZON_J8, RAZON_J7) if any(r in t for t in cliente.vectorizados)}
+    assert indexadas == {RAZON_J8}
+
+
+def test_recomendar_una_jornada_sin_insights_con_jugador_termina_con_codigo_1_y_pide_la_ingesta(
+    capsys, tmp_path
+):
+    guardar_en_base(insight_de_raphinha(RAZON_J8, J8, jugador_id=None))
+
+    resultado = recomendar_j8(capsys, tmp_path, OpenAIQueCuenta())
+
+    assert (resultado.codigo, SIN_DATOS_J8 in resultado.errores) == (1, True)
+
+
+def test_recomendar_una_jornada_sin_insights_con_jugador_no_hace_ninguna_peticion_a_openai(
+    capsys, tmp_path
+):
+    guardar_en_base(insight_de_raphinha(RAZON_J8, J8, jugador_id=None))
+    cliente = OpenAIQueCuenta()
+
+    recomendar_j8(capsys, tmp_path, cliente)
+
+    assert cliente.peticiones == 0

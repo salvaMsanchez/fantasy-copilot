@@ -10,7 +10,7 @@ from pathlib import Path
 from fantasy_copilot.agente import PREGUNTA, TAMANO_ONCE, TOP_K, recomendar_once
 from fantasy_copilot.indice import identificador
 from fantasy_copilot.insights import ACCIONES, CRITERIOS, extraer_sin_guardar
-from fantasy_copilot.normalizacion import resolver_nombre
+from fantasy_copilot.normalizacion import leer_normalizados, resolver_nombre
 from fantasy_copilot.plantilla import POSICIONES, ErrorPlantilla, clave_nombre
 from fantasy_copilot.proveedores import ERRORES_API, describir_error
 from fantasy_copilot.puntos import ErrorPuntos, leer_puntos
@@ -141,15 +141,14 @@ def evaluar_extraccion(
 
 
 def evaluar_recuperacion(
-    plantilla: list[dict], *, jornada: int, temporada: int, datos_dir: Path, indice
+    plantilla: list[dict], *, jornada: int, temporada: int, bd_url: str, indice
 ) -> dict:
-    fichero = Path(datos_dir) / str(temporada) / f"j{jornada:02d}" / "insights_normalizados.json"
-    if not fichero.exists():
+    insights = leer_normalizados(bd_url, jornada, temporada)
+    if not insights:
         raise ErrorJornadaSinIngerir(
             f"No hay datos de la jornada {jornada} de la temporada {temporada}: ejecuta antes "
             f"fantasy-copilot ingesta --jornada {jornada} --temporada {temporada}"
         )
-    insights = json.loads(fichero.read_text(encoding="utf-8"))
     indice.indexar(insights)
 
     detalle = []

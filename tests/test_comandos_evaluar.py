@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import anthropic_falso as falso
+import insights_en_base as en_base
 import pytest
 from ragas.llms.base import InstructorBaseRagasLLM
 from ragas.metrics.collections.faithfulness.util import (
@@ -280,16 +281,42 @@ def insight_normalizado(nombre, razon, video_id, jornada):
     }
 
 
-def escribir_normalizados(datos, jornada):
-    insights = [
-        insight_normalizado("Pedri", f"Pedri suma en cada partido {n}", f"pedri{n:02d}", jornada)
-        for n in range(11)
-    ] + [insight_normalizado("Raphinha", "Raphinha vive en racha", "raphinha00", jornada)]
-    carpeta = datos / str(TEMPORADA) / f"j{jornada:02d}"
-    carpeta.mkdir(parents=True, exist_ok=True)
-    (carpeta / "insights_normalizados.json").write_text(
-        json.dumps(insights, ensure_ascii=False), encoding="utf-8"
+def guardar_oficiales():
+    en_base.guardar_jugadores(
+        URL_TESTS,
+        TEMPORADA,
+        [
+            {"id": identificador, "nombre": nombre, "posicion": posicion, "equipo": "FC Barcelona"}
+            for identificador, nombre, posicion, _ in OFICIALES
+        ],
     )
+
+
+def guardar_normalizados(jornada):
+    """Deja en la base los insights de la jornada tal como los deja la ingesta, con su jugador."""
+    insights = [
+        insight_normalizado(
+            "Pedri", f"Pedri suma en cada partido {n}", f"j{jornada:02d}pedri{n:02d}", jornada
+        )
+        for n in range(11)
+    ] + [
+        insight_normalizado(
+            "Raphinha", "Raphinha vive en racha", f"j{jornada:02d}raphinha00", jornada
+        )
+    ]
+    guardar_oficiales()
+    en_base.guardar_insights(URL_TESTS, insights)
+
+
+def guardar_sin_resolver(jornada):
+    """Deja en la base un insight extraído de la jornada cuyo nombre no se resolvió."""
+    sin_jugador = {
+        **insight_normalizado("Pedri", "Nadie sabe quién es", f"j{jornada:02d}nadie", jornada),
+        "jugador": "Fulanito",
+        "jugador_id": None,
+        "nombre_transcrito": "Fulanito",
+    }
+    en_base.guardar_insights(URL_TESTS, [sin_jugador])
 
 
 # --- Conjuntos etiquetados ----------------------------------------------------------------------
@@ -404,7 +431,7 @@ def preparar(datos, sin=(), casos=(2,), ingeridas=None, sin_puntos=()):
             },
         )
     for jornada in casos if ingeridas is None else ingeridas:
-        escribir_normalizados(datos, jornada)
+        guardar_normalizados(jornada)
     guardar_puntos([jornada for jornada in PUNTOS if jornada not in sin_puntos])
 
 
@@ -856,6 +883,20 @@ def test_un_caso_de_una_jornada_sin_ingerir_avisa_de_la_ingesta_que_hay_que_ejec
     assert "ingesta --jornada 5 --temporada 2026" in resultado.salida + resultado.errores
 
 
+def test_un_caso_de_una_jornada_sin_ningun_insight_con_jugador_en_la_base_avisa_de_la_ingesta(
+    capsys, datos
+):
+    preparar(datos, casos=(2, 5), ingeridas=(2,))
+    guardar_sin_resolver(5)
+
+    resultado = evaluar(capsys)
+
+    assert (
+        "No hay datos de la jornada 5 de la temporada 2026: ejecuta antes fantasy-copilot "
+        "ingesta --jornada 5 --temporada 2026" in resultado.salida + resultado.errores
+    )
+
+
 def test_un_caso_de_una_jornada_sin_ingerir_no_impide_evaluar_los_demas(capsys, datos):
     preparar(datos, casos=(5, 2), ingeridas=(2,))
 
@@ -889,10 +930,12 @@ def insights_y_trozos(motor):
 
 def test_la_evaluacion_de_la_extraccion_no_deja_insights_ni_trozos_en_la_base(capsys, datos, base):
     preparar(datos)
+    # Los insights de las jornadas ingeridas ya están en la base; la extracción no añade más.
+    antes = insights_y_trozos(base)
 
     evaluar(capsys)
 
-    assert insights_y_trozos(base) == (0, 0)
+    assert insights_y_trozos(base) == antes
 
 
 def test_un_texto_del_conjunto_ya_procesado_en_la_base_se_envia_igualmente_a_openai(

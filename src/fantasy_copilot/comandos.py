@@ -1,5 +1,4 @@
 import argparse
-import json
 import sys
 import time
 from collections.abc import Callable
@@ -29,7 +28,7 @@ from fantasy_copilot.evaluacion import (
 from fantasy_copilot.indice import ErrorInsightNoNormalizado, Indice
 from fantasy_copilot.insights import extraer_insights
 from fantasy_copilot.jugadores import ErrorTransfermarkt, obtener_jugadores
-from fantasy_copilot.normalizacion import ErrorDecisionesGuardadas, normalizar_insights
+from fantasy_copilot.normalizacion import leer_normalizados, normalizar_insights
 from fantasy_copilot.plantilla import ErrorPlantilla, cargar_plantilla, resolver_plantilla
 from fantasy_copilot.proveedores import ERRORES_API, describir_error
 from fantasy_copilot.puntos import ErrorPuntos, obtener_puntos
@@ -52,7 +51,6 @@ ERRORES_PREVISTOS = (
     ErrorConfiguracion,
     ErrorTransfermarkt,
     ErrorYouTube,
-    ErrorDecisionesGuardadas,
     ErrorInsightNoNormalizado,
     ErrorPlantilla,
     ErrorRecomendacion,
@@ -182,7 +180,6 @@ def _ingesta(jornada: int, temporada: int, servicios: Servicios) -> None:
     _comprobar_base(configuracion)
     _, texto, _ = _clientes(configuracion, servicios)
     youtube = servicios.youtube(configuracion.clave_youtube)
-    datos_dir = configuracion.datos_dir
 
     jugadores = obtener_jugadores(
         temporada,
@@ -215,7 +212,7 @@ def _ingesta(jornada: int, temporada: int, servicios: Servicios) -> None:
         jugadores,
         jornada=jornada,
         temporada=temporada,
-        datos_dir=datos_dir,
+        bd_url=configuracion.bd_url,
         modelo=configuracion.modelo_normalizacion,
         cliente=texto,
         proveedor=configuracion.proveedor,
@@ -238,9 +235,8 @@ def _ingesta(jornada: int, temporada: int, servicios: Servicios) -> None:
 def _recomendar(jornada: int, temporada: int, ruta_plantilla: Path, servicios: Servicios) -> None:
     configuracion = cargar_configuracion()
     _comprobar_base(configuracion)
-    datos_dir = configuracion.datos_dir
-    fichero = Path(datos_dir) / str(temporada) / f"j{jornada:02d}" / "insights_normalizados.json"
-    if not fichero.exists():
+    normalizados = leer_normalizados(configuracion.bd_url, jornada, temporada)
+    if not normalizados:
         raise _ErrorComando(
             f"No hay datos de la jornada {jornada} de la temporada {temporada}: ejecuta antes "
             f"fantasy-copilot ingesta --jornada {jornada} --temporada {temporada}"
@@ -255,7 +251,7 @@ def _recomendar(jornada: int, temporada: int, ruta_plantilla: Path, servicios: S
     plantilla = cargar_plantilla(ruta_plantilla, jugadores)
 
     indice = Indice(cliente=openai, modelo=configuracion.modelo_embeddings)
-    indice.indexar(json.loads(fichero.read_text(encoding="utf-8")))
+    indice.indexar(normalizados)
     recomendacion = recomendar_once(
         plantilla,
         jornada=jornada,
@@ -432,7 +428,11 @@ def _evaluar_caso(caso, datos_dir, configuracion, clientes, juez, servicios) -> 
     indice = Indice(cliente=openai, modelo=configuracion.modelo_embeddings)
     try:
         recuperacion = evaluar_recuperacion(
-            plantilla, jornada=jornada, temporada=temporada, datos_dir=datos_dir, indice=indice
+            plantilla,
+            jornada=jornada,
+            temporada=temporada,
+            bd_url=configuracion.bd_url,
+            indice=indice,
         )
     except ErrorJornadaSinIngerir as error:
         return saltar(str(error))
