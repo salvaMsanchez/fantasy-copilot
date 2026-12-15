@@ -1,12 +1,13 @@
-import json
 import re
 import unicodedata
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import requests
 from bs4 import BeautifulSoup
+from sqlalchemy import text
+
+from fantasy_copilot.bd import crear_motor
 
 _URL = "https://www.futbolfantasy.com/laliga/puntos/{anio}/{jornada}/laliga-fantasy"
 _CABECERAS = {
@@ -43,13 +44,13 @@ def obtener_puntos(
     temporada: int,
     *,
     jugadores: list[dict],
-    datos_dir: Path,
+    bd_url: str,
     cliente=requests,
     ahora: datetime,
 ) -> dict:
-    fichero = Path(datos_dir) / str(temporada) / f"j{jornada:02d}" / "puntos.json"
-    if fichero.exists():
-        return {**json.loads(fichero.read_text(encoding="utf-8")), "provisional": False}
+    guardados = leer_puntos(bd_url, jornada, temporada)
+    if guardados is not None:
+        return {**guardados, "provisional": False}
 
     nombre_jornada = f"la jornada {jornada} de la temporada {temporada}"
     html = _descargar(cliente, _URL.format(anio=temporada + 1, jornada=jornada), nombre_jornada)
@@ -79,9 +80,56 @@ def obtener_puntos(
     transcurrido = ahora.astimezone(UTC) - max(inicios).astimezone(UTC)
     provisional = transcurrido < timedelta(days=_DIAS_HASTA_DEFINITIVOS)
     if not provisional:
-        fichero.parent.mkdir(parents=True, exist_ok=True)
-        fichero.write_text(json.dumps(resultado, ensure_ascii=False, indent=2), encoding="utf-8")
+        _guardar(bd_url, jornada, temporada, resultado)
     return {**resultado, "provisional": provisional}
+
+
+def leer_puntos(bd_url: str, jornada: int, temporada: int) -> dict | None:
+    """Los puntos definitivos guardados de la jornada, o None si no hay ninguno."""
+    motor = crear_motor(bd_url)
+    try:
+        with motor.connect() as conexion:
+            filas = conexion.execute(
+                text(
+                    "SELECT jugador_id, nombre, equipo, puntos FROM puntos "
+                    "WHERE temporada = :temporada AND jornada = :jornada ORDER BY id"
+                ),
+                {"temporada": temporada, "jornada": jornada},
+            ).all()
+    finally:
+        motor.dispose()
+    if not filas:
+        return None
+    return {
+        "puntos": [
+            {"jugador_id": f.jugador_id, "nombre": f.nombre, "puntos": f.puntos}
+            for f in filas
+            if f.jugador_id is not None
+        ],
+        "sin_asociar": [
+            {"nombre": f.nombre, "equipo": f.equipo, "puntos": f.puntos}
+            for f in filas
+            if f.jugador_id is None
+        ],
+    }
+
+
+def _guardar(bd_url: str, jornada: int, temporada: int, resultado: dict) -> None:
+    filas = [{**fila, "equipo": None} for fila in resultado["puntos"]] + [
+        {**fila, "jugador_id": None} for fila in resultado["sin_asociar"]
+    ]
+    motor = crear_motor(bd_url)
+    try:
+        with motor.begin() as conexion:
+            conexion.execute(
+                text(
+                    "INSERT INTO puntos (temporada, jornada, jugador_id, nombre, equipo, puntos) "
+                    "VALUES (:temporada, :jornada, :jugador_id, :nombre, :equipo, :puntos)"
+                ),
+                [{**fila, "temporada": temporada, "jornada": jornada} for fila in filas],
+            )
+    finally:
+        motor.dispose()
 
 
 def _extraer_filas(pagina: BeautifulSoup) -> list[tuple[str, str, str, int]]:

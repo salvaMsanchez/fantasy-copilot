@@ -445,7 +445,7 @@ def _evaluar_caso(caso, datos_dir, configuracion, clientes, juez, servicios) -> 
                 previa,
                 temporada,
                 jugadores=caso["jugadores"],
-                datos_dir=datos_dir,
+                bd_url=configuracion.bd_url,
                 cliente=servicios.futbolfantasy,
                 ahora=ahora,
             )
@@ -472,7 +472,7 @@ def _evaluar_caso(caso, datos_dir, configuracion, clientes, juez, servicios) -> 
             plantilla,
             jornada=jornada,
             temporada=temporada,
-            datos_dir=datos_dir,
+            bd_url=configuracion.bd_url,
             indice=indice,
             modelo=configuracion.modelo_agente,
             cliente=texto,
