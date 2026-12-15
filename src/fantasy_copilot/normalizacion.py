@@ -240,7 +240,9 @@ def _candidatos(nombre: str, jugadores: list[dict]) -> list[dict]:
 
 
 def _resolver_con_reintentos(nombre, cita, jugadores, *, modelo, cliente, proveedor):
-    for _ in range(INTENTOS):
+    # Con OpenAI se conserva el comportamiento anterior: un solo intento y siempre error_api.
+    con_anthropic = proveedor == "anthropic"
+    for _ in range(INTENTOS if con_anthropic else 1):
         try:
             return resolver_nombre(
                 nombre, cita, jugadores, modelo=modelo, cliente=cliente, proveedor=proveedor
@@ -248,7 +250,7 @@ def _resolver_con_reintentos(nombre, cita, jugadores, *, modelo, cliente, provee
         except ERRORES_API:
             motivo = "error_api"
         except (ValueError, TypeError, KeyError):
-            motivo = "respuesta_no_valida"
+            motivo = "respuesta_no_valida" if con_anthropic else "error_api"
     raise _ResolucionFallida(motivo)
 
 

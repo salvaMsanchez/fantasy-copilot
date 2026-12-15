@@ -1,6 +1,7 @@
 import asyncio
 import json
 import math
+import os
 import tempfile
 import time
 from collections import Counter
@@ -15,6 +16,9 @@ from fantasy_copilot.plantilla import POSICIONES, ErrorPlantilla, clave_nombre
 from fantasy_copilot.proveedores import ERRORES_API, describir_error
 from fantasy_copilot.puntos import ErrorPuntos
 from fantasy_copilot.textos import CAMPOS_VIDEO
+
+# RAGAS manda telemetría a sus servidores salvo que se desactive, y lo decide una vez por proceso.
+os.environ.setdefault("RAGAS_DO_NOT_TRACK", "true")
 
 CAMPOS_TEXTO = (*CAMPOS_VIDEO, "chunk", "texto")
 # Jugadores por posición, en el orden de POSICIONES.
@@ -419,7 +423,7 @@ async def _juzgar(metrica, anotador, detalle: dict, *, pregunta, respuesta, cont
         resultado = await metrica.ascore(
             user_input=pregunta, response=respuesta, retrieved_contexts=contextos
         )
-    # El juez pasa por instructor y OpenAI, que lanzan excepciones de varios tipos.
+    # RAGAS, instructor y el SDK del proveedor lanzan excepciones de varios tipos.
     except Exception as error:
         detalle["estado"] = "error"
         detalle["error"] = describir_error(error)

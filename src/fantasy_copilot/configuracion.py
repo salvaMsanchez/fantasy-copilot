@@ -103,10 +103,11 @@ def cargar_configuracion() -> Configuracion:
     def valor(variable: str, por_defecto: str = "") -> str:
         return (entorno.get(variable) or "").strip() or por_defecto
 
-    proveedor = valor("FANTASY_PROVEEDOR", "anthropic").lower()
+    recibido = valor("FANTASY_PROVEEDOR", "anthropic")
+    proveedor = recibido.lower()
     if proveedor not in PROVEEDORES:
         raise ErrorConfiguracion(
-            f"FANTASY_PROVEEDOR no admite {proveedor!r}: los valores posibles son "
+            f"FANTASY_PROVEEDOR no admite {recibido!r}: los valores posibles son "
             + " y ".join(PROVEEDORES)
         )
     modelos = _MODELOS_POR_DEFECTO[proveedor]
