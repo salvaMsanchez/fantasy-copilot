@@ -429,6 +429,24 @@ def test_con_anthropic_un_resumen_que_no_se_obtiene_deja_al_jugador_sin_datos(fa
     assert resumen_de(resultado, "Raphinha")["accion_recomendada"] == "sin_datos"
 
 
+@pytest.mark.parametrize(
+    ("fallo", "motivo"),
+    [
+        (falso.error_api, "error_api"),
+        (falso.rechazada, "respuesta_no_valida"),
+        (falso.no_es_json, "respuesta_no_valida"),
+    ],
+    ids=["error_api", "rechazo", "texto_que_no_es_json"],
+)
+def test_con_anthropic_un_resumen_que_no_se_obtiene_deja_un_aviso_con_su_motivo(fallo, motivo):
+    resultado = recomendar_con_anthropic(
+        IndiceFalso([insight("Raphinha")]), resumen_de_raphinha(fallo)
+    )
+
+    advertencias = resultado["recomendacion"]["advertencias"]
+    assert [a for a in advertencias if "Raphinha" in a and motivo in a] != [], advertencias
+
+
 def test_con_anthropic_si_falla_la_peticion_final_se_produce_un_error():
     final_fallida = OpenAIFalso(final=error_api())
 

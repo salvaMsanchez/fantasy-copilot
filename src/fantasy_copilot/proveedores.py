@@ -7,7 +7,6 @@ ERRORES_API = (OpenAIError, anthropic.APIError)
 
 # Con Claude el razonamiento no se puede desactivar y gasta del mismo límite que la respuesta.
 MAXIMO_TOKENS_ANTHROPIC = 16000
-_FALLBACK = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
 
 
 class RespuestaRechazada(ValueError):
@@ -50,13 +49,12 @@ def pedir(
 
 
 def pedir_anthropic(cliente, *, modelo: str, system: str, messages: list, esquema: dict, **otros):
-    respuesta = cliente.beta.messages.create(
+    respuesta = cliente.messages.create(
         model=modelo,
         max_tokens=MAXIMO_TOKENS_ANTHROPIC,
         system=system,
         messages=messages,
         output_config={"format": formato_anthropic(esquema)},
-        **_FALLBACK,
         **otros,
     )
     if respuesta.stop_reason == "refusal":
@@ -85,14 +83,13 @@ def herramientas_anthropic(herramientas: list[dict]) -> list[dict]:
 
 
 async def pedir_anthropic_asincrono(cliente, *, modelo: str, prompt: str, modelo_respuesta) -> str:
-    respuesta = await cliente.beta.messages.create(
+    respuesta = await cliente.messages.create(
         model=modelo,
         max_tokens=MAXIMO_TOKENS_ANTHROPIC,
         messages=[{"role": "user", "content": prompt}],
         output_config={
             "format": {"type": "json_schema", "schema": transform_schema(modelo_respuesta)}
         },
-        **_FALLBACK,
     )
     if respuesta.stop_reason == "refusal":
         raise RespuestaRechazada("el modelo rechazó la petición")

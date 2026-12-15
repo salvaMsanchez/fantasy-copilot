@@ -1080,6 +1080,45 @@ def test_con_anthropic_sin_su_clave_evaluar_no_hace_ninguna_peticion_a_servicios
     assert peticiones == {"openai": 0, "anthropic": 0, "web": 0}
 
 
+def test_un_proveedor_no_admitido_evaluar_termina_con_error_que_nombra_el_valor_y_los_admitidos(
+    capsys, datos, monkeypatch
+):
+    preparar(datos)
+    monkeypatch.setenv("FANTASY_PROVEEDOR", "gemini")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", CLAVE_ANTHROPIC)
+
+    resultado = evaluar(capsys, con=servicios_con_anthropic())
+
+    assert resultado.codigo != 0
+    assert [p for p in ("gemini", "anthropic", "openai") if p not in resultado.errores] == []
+
+
+def test_un_proveedor_no_admitido_evaluar_no_hace_ninguna_peticion_a_servicios_externos(
+    capsys, datos, monkeypatch
+):
+    preparar(datos)
+    monkeypatch.setenv("FANTASY_PROVEEDOR", "gemini")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", CLAVE_ANTHROPIC)
+    cliente = OpenAIQueCuenta()
+    web, futbolfantasy = transfermarkt(), WebFalsa({})
+    anthropic_falso = falso.AnthropicFalso(falso.como_openai(OpenAIFalso()))
+    con = replace(
+        servicios_con_anthropic(anthropic_falso, cliente=cliente, futbolfantasy=futbolfantasy),
+        transfermarkt=web,
+    )
+    juez = JuezQueCuenta(cliente)
+    con.juez = lambda clave, modelo: juez
+
+    evaluar(capsys, con=con)
+
+    peticiones = {
+        "openai": cliente.peticiones,
+        "anthropic": len(anthropic_falso.peticiones),
+        "web": len(web.urls) + len(futbolfantasy.urls),
+    }
+    assert peticiones == {"openai": 0, "anthropic": 0, "web": 0}
+
+
 def test_con_anthropic_sin_clave_de_openai_evaluar_termina_con_error_que_la_nombra(
     capsys, datos, monkeypatch, con_anthropic
 ):
