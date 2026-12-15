@@ -180,12 +180,16 @@ def _clientes(configuracion, servicios: Servicios) -> tuple[Any, Any, str]:
 def _ingesta(jornada: int, temporada: int, servicios: Servicios) -> None:
     print(AVISO)
     configuracion = cargar_configuracion()
+    _comprobar_base(configuracion)
     _, texto, _ = _clientes(configuracion, servicios)
     youtube = servicios.youtube(configuracion.clave_youtube)
     datos_dir = configuracion.datos_dir
 
     jugadores = obtener_jugadores(
-        temporada, datos_dir=datos_dir, cliente=servicios.transfermarkt, esperar=servicios.esperar
+        temporada,
+        bd_url=configuracion.bd_url,
+        cliente=servicios.transfermarkt,
+        esperar=servicios.esperar,
     )
     videos = obtener_videos(jornada, temporada, cliente=youtube)
     if not videos:
@@ -234,6 +238,7 @@ def _ingesta(jornada: int, temporada: int, servicios: Servicios) -> None:
 
 def _recomendar(jornada: int, temporada: int, ruta_plantilla: Path, servicios: Servicios) -> None:
     configuracion = cargar_configuracion()
+    _comprobar_base(configuracion)
     datos_dir = configuracion.datos_dir
     fichero = Path(datos_dir) / str(temporada) / f"j{jornada:02d}" / "insights_normalizados.json"
     if not fichero.exists():
@@ -243,7 +248,10 @@ def _recomendar(jornada: int, temporada: int, ruta_plantilla: Path, servicios: S
         )
     openai, texto, _ = _clientes(configuracion, servicios)
     jugadores = obtener_jugadores(
-        temporada, datos_dir=datos_dir, cliente=servicios.transfermarkt, esperar=servicios.esperar
+        temporada,
+        bd_url=configuracion.bd_url,
+        cliente=servicios.transfermarkt,
+        esperar=servicios.esperar,
     )
     plantilla = cargar_plantilla(ruta_plantilla, jugadores)
 
@@ -273,6 +281,15 @@ def _recomendar(jornada: int, temporada: int, ruta_plantilla: Path, servicios: S
     print(f"\nResumen: {recomendacion['resumen']}")
 
 
+def _comprobar_base(configuracion) -> None:
+    from fantasy_copilot.bd import ErrorConexion, ErrorSinMigrar, comprobar_base
+
+    try:
+        comprobar_base(configuracion.bd_url)
+    except (ErrorConexion, ErrorSinMigrar) as error:
+        raise _ErrorComando(str(error)) from None
+
+
 def _migrar() -> None:
     from fantasy_copilot.bd import ErrorConexion, migrar
 
@@ -286,7 +303,8 @@ def _migrar() -> None:
 def _importar() -> None:
     from sqlalchemy.exc import IntegrityError, OperationalError
 
-    from fantasy_copilot.bd.importar import ErrorImportacion, ErrorSinMigrar, importar
+    from fantasy_copilot.bd import ErrorSinMigrar
+    from fantasy_copilot.bd.importar import ErrorImportacion, importar
 
     configuracion = cargar_configuracion()
     try:
@@ -306,6 +324,7 @@ def _importar() -> None:
 def _evaluar(servicios: Servicios) -> None:
     print(AVISO_EVALUACION)
     configuracion = cargar_configuracion()
+    _comprobar_base(configuracion)
     openai, texto, clave_texto = _clientes(configuracion, servicios)
     datos_dir = Path(configuracion.datos_dir)
     ficheros = {conjunto: fichero_conjunto(datos_dir, conjunto) for conjunto in CONJUNTOS}
@@ -324,7 +343,7 @@ def _evaluar(servicios: Servicios) -> None:
     def jugadores_de(temporada: int) -> list[dict]:
         return obtener_jugadores(
             temporada,
-            datos_dir=datos_dir,
+            bd_url=configuracion.bd_url,
             cliente=servicios.transfermarkt,
             esperar=servicios.esperar,
         )

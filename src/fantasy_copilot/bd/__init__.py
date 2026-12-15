@@ -2,8 +2,8 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import create_engine
-from sqlalchemy.engine import make_url
+from sqlalchemy import create_engine, inspect
+from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import OperationalError
 
 _MIGRACIONES = Path(__file__).parent / "migraciones"
@@ -14,11 +14,42 @@ class ErrorConexion(Exception):
     pass
 
 
+class ErrorSinMigrar(Exception):
+    pass
+
+
+def crear_motor(url: str) -> Engine:
+    return create_engine(url, connect_args={"connect_timeout": SEGUNDOS_PARA_CONECTAR})
+
+
+def _error_conexion(url: str) -> ErrorConexion:
+    destino = make_url(url)
+    return ErrorConexion(
+        "No se puede conectar con la base de datos "
+        f"{destino.database} en {destino.host}:{destino.port or 5432}"
+    )
+
+
+def comprobar_base(url: str) -> None:
+    """Falla si no se puede conectar con la base de `url` o si no se le ha aplicado `migrar`."""
+    motor = crear_motor(url)
+    try:
+        with motor.connect() as conexion:
+            if not inspect(conexion).has_table("alembic_version"):
+                raise ErrorSinMigrar(
+                    "La base de datos no tiene el esquema: ejecuta antes fantasy-copilot migrar"
+                )
+    except OperationalError as error:
+        raise _error_conexion(url) from error
+    finally:
+        motor.dispose()
+
+
 def migrar(url: str) -> None:
     """Aplica las migraciones pendientes a la base de `url`."""
     configuracion = Config()
     configuracion.set_main_option("script_location", str(_MIGRACIONES))
-    motor = create_engine(url, connect_args={"connect_timeout": SEGUNDOS_PARA_CONECTAR})
+    motor = crear_motor(url)
     try:
         with motor.begin() as conexion:
             configuracion.attributes["connection"] = conexion

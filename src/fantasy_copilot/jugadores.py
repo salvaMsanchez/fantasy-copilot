@@ -2,10 +2,12 @@ import json
 import re
 import time
 from collections.abc import Callable
-from pathlib import Path
 
 import requests
 from bs4 import BeautifulSoup
+from sqlalchemy import text
+
+from fantasy_copilot.bd import crear_motor
 
 _BASE = "https://www.transfermarkt.es"
 _CABECERAS = {
@@ -45,13 +47,53 @@ def extraer_jugadores(html: str, equipo: str) -> list[dict]:
 def obtener_jugadores(
     temporada: int,
     *,
-    datos_dir: Path,
+    bd_url: str,
     cliente=requests,
     esperar: Callable[[float], None] = time.sleep,
 ) -> list[dict]:
-    ruta = Path(datos_dir) / f"jugadores_{temporada}.json"
-    if ruta.exists():
-        return json.loads(ruta.read_text(encoding="utf-8"))
+    """La lista oficial de la temporada, de la base o, si aún no está, de Transfermarkt."""
+    motor = crear_motor(bd_url)
+    try:
+        jugadores = _leer(motor, temporada)
+        if not jugadores:
+            jugadores = _descargar_lista(temporada, cliente, esperar)
+            _guardar(motor, temporada, jugadores)
+        return jugadores
+    finally:
+        motor.dispose()
+
+
+def _leer(motor, temporada: int) -> list[dict]:
+    with motor.connect() as conexion:
+        filas = conexion.execute(
+            text(
+                "SELECT id, nombre, posicion, equipo, equipos FROM jugador "
+                "WHERE temporada = :temporada ORDER BY id"
+            ),
+            {"temporada": temporada},
+        ).mappings()
+        return [dict(fila) for fila in filas]
+
+
+def _guardar(motor, temporada: int, jugadores: list[dict]) -> None:
+    with motor.begin() as conexion:
+        conexion.execute(
+            text(
+                "INSERT INTO jugador (temporada, id, nombre, posicion, equipo, equipos) "
+                "VALUES (:temporada, :id, :nombre, :posicion, :equipo, CAST(:equipos AS jsonb))"
+            ),
+            [
+                {
+                    **jugador,
+                    "temporada": temporada,
+                    "equipos": json.dumps(jugador["equipos"], ensure_ascii=False),
+                }
+                for jugador in jugadores
+            ],
+        )
+
+
+def _descargar_lista(temporada: int, cliente, esperar) -> list[dict]:
 
     url_liga = f"{_BASE}/laliga/startseite/wettbewerb/ES1/plus/?saison_id={temporada}"
     equipos = _extraer_equipos(_descargar(cliente, url_liga, "LaLiga"))
@@ -67,11 +109,7 @@ def obtener_jugadores(
             raise ErrorTransfermarkt(f"La página de {equipo} no contiene ningún jugador")
         for jugador in plantilla:
             por_id.setdefault(jugador["id"], {**jugador, "equipos": []})["equipos"].append(equipo)
-    jugadores = list(por_id.values())
-
-    ruta.parent.mkdir(parents=True, exist_ok=True)
-    ruta.write_text(json.dumps(jugadores, ensure_ascii=False, indent=2), encoding="utf-8")
-    return jugadores
+    return list(por_id.values())
 
 
 def _extraer_equipos(html: str) -> list[tuple[str, str]]:

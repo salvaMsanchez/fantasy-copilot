@@ -56,6 +56,12 @@ def datos(tmp_path, monkeypatch):
     return tmp_path / "datos"
 
 
+@pytest.fixture(autouse=True)
+def base(base_migrada):
+    """`evaluar` guarda en la base de tests, migrada y vacía al empezar cada test."""
+    return base_migrada
+
+
 # --- Transfermarkt: un solo equipo con los jugadores de la plantilla ---------------------------
 
 OFICIALES = [
@@ -1226,3 +1232,67 @@ def test_con_anthropic_la_clave_devuelta_por_la_api_no_aparece_en_la_salida_ni_e
     ficheros = [f.read_text(encoding="utf-8") for f in datos.rglob("*") if f.is_file()]
     textos = [resultado.salida, resultado.errores, *ficheros]
     assert [t for t in textos if CLAVE_ANTHROPIC in t] == []
+
+
+# --- Base de datos que no se puede usar ---------------------------------------------------------
+
+BD_SIN_SERVIDOR = "postgresql+psycopg://fantasy:secreta@localhost:1/fantasy"
+
+
+def lineas_de_error(resultado):
+    return [linea for linea in resultado.errores.splitlines() if linea.startswith("Error:")]
+
+
+def test_sin_migrar_la_base_evaluar_termina_con_error_que_pide_ejecutar_migrar(
+    capsys, datos, quitar_esquema
+):
+    preparar(datos)
+    quitar_esquema()
+
+    resultado = evaluar(capsys)
+
+    assert resultado.codigo == 1
+    assert any("fantasy-copilot migrar" in linea for linea in lineas_de_error(resultado))
+    assert "Traceback" not in resultado.errores
+
+
+def test_sin_migrar_la_base_evaluar_no_llama_a_transfermarkt_ni_a_openai(
+    capsys, datos, quitar_esquema
+):
+    preparar(datos)
+    quitar_esquema()
+    cliente, web = OpenAIQueCuenta(), transfermarkt()
+    con = replace(servicios(cliente=cliente), transfermarkt=web)
+    juez = JuezQueCuenta(cliente)
+    con.juez = lambda clave, modelo: juez
+
+    evaluar(capsys, con=con)
+
+    assert {"openai": cliente.peticiones, "transfermarkt": len(web.urls)} == {
+        "openai": 0,
+        "transfermarkt": 0,
+    }
+
+
+def test_sin_conexion_con_la_base_evaluar_termina_con_error_que_lo_dice(capsys, datos, monkeypatch):
+    preparar(datos)
+    monkeypatch.setenv("FANTASY_BD_URL", BD_SIN_SERVIDOR)
+
+    resultado = evaluar(capsys)
+
+    assert resultado.codigo == 1
+    errores = [linea.lower() for linea in lineas_de_error(resultado)]
+    assert any("conectar" in linea and "base de datos" in linea for linea in errores)
+
+
+def test_sin_conexion_con_la_base_evaluar_no_muestra_la_contrasena_ni_una_traza(
+    capsys, datos, monkeypatch
+):
+    preparar(datos)
+    monkeypatch.setenv("FANTASY_BD_URL", BD_SIN_SERVIDOR)
+
+    resultado = evaluar(capsys)
+
+    salida = resultado.salida + resultado.errores
+    assert "secreta" not in salida
+    assert "Traceback" not in salida

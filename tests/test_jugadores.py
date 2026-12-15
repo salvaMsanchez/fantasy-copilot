@@ -1,10 +1,13 @@
 import json
+import os
 from dataclasses import dataclass
 
 import pytest
+from sqlalchemy import MetaData, Table, text
 
 from fantasy_copilot.jugadores import ErrorTransfermarkt, extraer_jugadores, obtener_jugadores
 
+URL_TESTS = os.environ.get("FANTASY_BD_TESTS_URL", "").strip()
 BASE = "https://www.transfermarkt.es"
 
 BELLINGHAM = {
@@ -132,12 +135,42 @@ class TransfermarktFalso:
         return [evento[1] for evento in self.eventos if evento[0] == "get"]
 
 
-def obtener(temporada, datos_dir, web):
-    return obtener_jugadores(temporada, datos_dir=datos_dir, cliente=web, esperar=web.esperar)
+@pytest.fixture
+def bd(base_migrada, tmp_path, monkeypatch):
+    """La base de tests migrada y vacía; el directorio de trabajo y el de datos, en `tmp_path`."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FANTASY_DATOS_DIR", str(tmp_path / "datos"))
+    return base_migrada
+
+
+def obtener(temporada, web):
+    return obtener_jugadores(temporada, bd_url=URL_TESTS, cliente=web, esperar=web.esperar)
 
 
 def ficheros(carpeta):
     return [ruta for ruta in carpeta.rglob("*") if ruta.is_file()]
+
+
+def guardar(motor, temporada, jugador):
+    with motor.begin() as conexion:
+        tabla = Table("jugador", MetaData(), autoload_with=conexion)
+        conexion.execute(tabla.insert().values(temporada=temporada, **jugador))
+
+
+def jugadores_en_la_base(motor, temporada):
+    with motor.connect() as conexion:
+        filas = conexion.execute(
+            text(
+                "SELECT temporada, id, nombre, posicion, equipo, equipos FROM jugador"
+                " WHERE temporada = :temporada ORDER BY id"
+            ),
+            {"temporada": temporada},
+        )
+        return [tuple(fila) for fila in filas]
+
+
+def por_id(jugadores):
+    return sorted(jugadores, key=lambda jugador: jugador["id"])
 
 
 def test_de_la_pagina_de_plantilla_se_obtienen_los_jugadores_con_su_identificador():
@@ -197,113 +230,151 @@ def test_un_identificador_repetido_en_la_pagina_se_devuelve_una_sola_vez():
     assert [j["id"] for j in jugadores] == ["111"]
 
 
-def test_devuelve_los_jugadores_de_todos_los_equipos_de_la_liga(tmp_path):
+def test_devuelve_los_jugadores_de_todos_los_equipos_de_la_liga(bd):
     web = TransfermarktFalso(paginas(2026))
 
-    jugadores = obtener(2026, tmp_path / "datos", web)
+    jugadores = obtener(2026, web)
 
     assert jugadores == LISTA_DE_LA_TEMPORADA
 
 
 @pytest.mark.parametrize("temporada", [2025, 2026])
-def test_la_pagina_de_la_liga_se_consulta_con_la_temporada_pedida(tmp_path, temporada):
+def test_la_pagina_de_la_liga_se_consulta_con_la_temporada_pedida(bd, temporada):
     web = TransfermarktFalso(paginas(temporada))
 
-    obtener(temporada, tmp_path / "datos", web)
+    obtener(temporada, web)
 
     assert web.urls[0] == url_liga(temporada)
 
 
-def test_guarda_la_lista_en_el_fichero_de_la_temporada(tmp_path):
+def test_con_la_base_vacia_guarda_en_la_base_cada_jugador_de_la_temporada(bd):
     web = TransfermarktFalso(paginas(2026))
 
-    obtener(2026, tmp_path / "datos", web)
+    obtener(2026, web)
 
-    guardado = json.loads((tmp_path / "datos" / "jugadores_2026.json").read_text(encoding="utf-8"))
-    assert guardado == LISTA_DE_LA_TEMPORADA
+    assert jugadores_en_la_base(bd, 2026) == [
+        (2026, j["id"], j["nombre"], j["posicion"], j["equipo"], j["equipos"])
+        for j in por_id(LISTA_DE_LA_TEMPORADA)
+    ]
 
 
-def test_si_el_fichero_de_la_temporada_existe_devuelve_su_contenido_sin_peticiones(tmp_path):
-    guardado = [{"id": "999", "nombre": "Ya Guardado", "posicion": None, "equipo": "Getafe CF"}]
-    (tmp_path / "jugadores_2026.json").write_text(json.dumps(guardado), encoding="utf-8")
+def test_con_la_base_vacia_no_escribe_el_fichero_de_la_temporada(bd, tmp_path):
     web = TransfermarktFalso(paginas(2026))
 
-    jugadores = obtener(2026, tmp_path, web)
+    obtener(2026, web)
 
-    assert jugadores == guardado
+    assert ficheros(tmp_path) == []
+
+
+def test_con_la_lista_en_la_base_obtenerla_de_nuevo_no_hace_ninguna_peticion(bd):
+    obtener(2026, TransfermarktFalso(paginas(2026)))
+    web = TransfermarktFalso(paginas(2026))
+
+    obtener(2026, web)
+
     assert web.urls == []
 
 
-def test_si_la_pagina_de_un_equipo_responde_503_el_error_nombra_al_equipo(tmp_path):
+def test_con_la_lista_en_la_base_obtenerla_de_nuevo_devuelve_los_mismos_jugadores(bd):
+    primera = obtener(2026, TransfermarktFalso(paginas(2026)))
+
+    segunda = obtener(2026, TransfermarktFalso({}))
+
+    assert por_id(segunda) == por_id(primera)
+
+
+def test_los_equipos_de_un_jugador_de_la_base_vuelven_en_el_mismo_orden(bd):
+    jugador = {**ARAMBARRI, "equipo": "Getafe", "equipos": ["Getafe", "Real Madrid"]}
+    guardar(bd, 2026, jugador)
+
+    jugadores = obtener(2026, TransfermarktFalso({}))
+
+    assert [j["equipos"] for j in jugadores if j["id"] == ARAMBARRI["id"]] == [
+        ["Getafe", "Real Madrid"]
+    ]
+
+
+def test_con_solo_la_lista_de_2025_en_la_base_la_de_2026_se_descarga_sin_jugadores_de_2025(bd):
+    guardar(bd, 2025, {"id": "999", "nombre": "De 2025", "posicion": None, "equipo": "Getafe CF"})
+
+    jugadores = obtener(2026, TransfermarktFalso(paginas(2026)))
+
+    assert por_id(jugadores) == por_id(LISTA_DE_LA_TEMPORADA)
+
+
+def test_un_fichero_de_la_temporada_con_la_base_vacia_no_se_usa(bd, tmp_path):
+    guardado = [{"id": "999", "nombre": "Ya Guardado", "posicion": None, "equipo": "Getafe CF"}]
+    fichero = tmp_path / "datos" / "jugadores_2026.json"
+    fichero.parent.mkdir(parents=True)
+    fichero.write_text(json.dumps(guardado), encoding="utf-8")
+
+    jugadores = obtener(2026, TransfermarktFalso(paginas(2026)))
+
+    assert por_id(jugadores) == por_id(LISTA_DE_LA_TEMPORADA)
+
+
+def test_si_la_pagina_de_un_equipo_responde_503_el_error_nombra_al_equipo(bd):
     web = TransfermarktFalso({**paginas(2025), url_getafe(2025): 503})
 
     with pytest.raises(ErrorTransfermarkt, match="Getafe CF"):
-        obtener(2025, tmp_path / "datos", web)
+        obtener(2025, web)
 
 
-def test_si_la_pagina_de_un_equipo_da_error_de_red_el_error_nombra_al_equipo(tmp_path):
+def test_si_la_pagina_de_un_equipo_da_error_de_red_el_error_nombra_al_equipo(bd):
     web = TransfermarktFalso({**paginas(2025), url_getafe(2025): ConnectionError("sin conexión")})
 
     with pytest.raises(ErrorTransfermarkt, match="Getafe CF"):
-        obtener(2025, tmp_path / "datos", web)
+        obtener(2025, web)
 
 
-def test_si_la_pagina_de_la_liga_falla_el_error_nombra_la_liga(tmp_path):
+def test_si_la_pagina_de_la_liga_falla_el_error_nombra_la_liga(bd):
     web = TransfermarktFalso({**paginas(2025), url_liga(2025): 500})
 
     with pytest.raises(ErrorTransfermarkt, match="(?i)laliga"):
-        obtener(2025, tmp_path / "datos", web)
+        obtener(2025, web)
 
 
-def test_si_falla_un_equipo_no_se_escribe_ningun_fichero(tmp_path):
+def test_si_falla_el_segundo_equipo_la_base_queda_sin_jugadores_de_esa_temporada(bd):
     web = TransfermarktFalso({**paginas(2025), url_getafe(2025): 503})
 
     with pytest.raises(ErrorTransfermarkt):
-        obtener(2025, tmp_path / "datos", web)
+        obtener(2025, web)
 
-    assert ficheros(tmp_path) == []
+    assert jugadores_en_la_base(bd, 2025) == []
+
+
+def test_tras_fallar_el_segundo_equipo_la_siguiente_vez_se_descarga_la_lista_entera(bd):
+    with pytest.raises(ErrorTransfermarkt):
+        obtener(2025, TransfermarktFalso({**paginas(2025), url_getafe(2025): 503}))
+    web = TransfermarktFalso(paginas(2025))
+
+    obtener(2025, web)
+
+    assert sorted(web.urls) == sorted(paginas(2025))
 
 
 LIGA_SIN_EQUIPOS = "<html><body>Acceso denegado</body></html>"
 PLANTILLA_SIN_JUGADORES = '<table class="items"><tbody></tbody></table>'
 
 
-def test_si_la_pagina_de_la_liga_no_contiene_equipos_el_error_nombra_la_liga(tmp_path):
+def test_si_la_pagina_de_la_liga_no_contiene_equipos_el_error_nombra_la_liga(bd):
     web = TransfermarktFalso({**paginas(2025), url_liga(2025): LIGA_SIN_EQUIPOS})
 
     with pytest.raises(ErrorTransfermarkt, match="LaLiga"):
-        obtener(2025, tmp_path / "datos", web)
+        obtener(2025, web)
 
 
-def test_si_la_plantilla_de_un_equipo_no_contiene_jugadores_el_error_nombra_al_equipo(tmp_path):
+def test_si_la_plantilla_de_un_equipo_no_contiene_jugadores_el_error_nombra_al_equipo(bd):
     web = TransfermarktFalso({**paginas(2025), url_getafe(2025): PLANTILLA_SIN_JUGADORES})
 
     with pytest.raises(ErrorTransfermarkt, match="Getafe CF"):
-        obtener(2025, tmp_path / "datos", web)
+        obtener(2025, web)
 
 
-@pytest.mark.parametrize(
-    "url, html",
-    [
-        pytest.param(url_liga(2025), LIGA_SIN_EQUIPOS, id="liga_sin_equipos"),
-        pytest.param(url_getafe(2025), PLANTILLA_SIN_JUGADORES, id="plantilla_sin_jugadores"),
-    ],
-)
-def test_si_una_pagina_no_contiene_lo_que_se_busca_no_se_escribe_ningun_fichero(
-    tmp_path, url, html
-):
-    web = TransfermarktFalso({**paginas(2025), url: html})
-
-    with pytest.raises(ErrorTransfermarkt):
-        obtener(2025, tmp_path / "datos", web)
-
-    assert ficheros(tmp_path) == []
-
-
-def test_todas_las_peticiones_llevan_user_agent_de_navegador(tmp_path):
+def test_todas_las_peticiones_llevan_user_agent_de_navegador(bd):
     web = TransfermarktFalso(paginas(2026))
 
-    obtener(2026, tmp_path / "datos", web)
+    obtener(2026, web)
 
     agentes = [
         {clave.lower(): valor for clave, valor in evento[2].items()}.get("user-agent", "")
@@ -314,10 +385,10 @@ def test_todas_las_peticiones_llevan_user_agent_de_navegador(tmp_path):
     assert all("Mozilla" in agente for agente in agentes)
 
 
-def test_entre_la_peticion_de_un_equipo_y_la_del_siguiente_se_espera_un_segundo(tmp_path):
+def test_entre_la_peticion_de_un_equipo_y_la_del_siguiente_se_espera_un_segundo(bd):
     web = TransfermarktFalso(paginas(2026))
 
-    obtener(2026, tmp_path / "datos", web)
+    obtener(2026, web)
 
     pasos = [evento[:2] for evento in web.eventos]
     primero = pasos.index(("get", url_real_madrid(2026)))
@@ -348,13 +419,13 @@ def web_con_plantillas(temporada, plantillas):
     return TransfermarktFalso(paginas_web)
 
 
-def test_un_jugador_en_dos_plantillas_aparece_una_sola_vez_con_sus_dos_equipos(tmp_path):
+def test_un_jugador_en_dos_plantillas_aparece_una_sola_vez_con_sus_dos_equipos(bd):
     web = web_con_plantillas(
         2025,
         {"FC Barcelona": plantilla(FILA_TER_STEGEN), "Girona FC": plantilla(FILA_TER_STEGEN)},
     )
 
-    jugadores = obtener(2025, tmp_path / "datos", web)
+    jugadores = obtener(2025, web)
 
     assert jugadores == [
         {
@@ -367,20 +438,20 @@ def test_un_jugador_en_dos_plantillas_aparece_una_sola_vez_con_sus_dos_equipos(t
     ]
 
 
-def test_los_equipos_de_un_jugador_siguen_el_orden_de_la_pagina_de_la_liga(tmp_path):
+def test_los_equipos_de_un_jugador_siguen_el_orden_de_la_pagina_de_la_liga(bd):
     web = web_con_plantillas(
         2025,
         {"Girona FC": plantilla(FILA_TER_STEGEN), "FC Barcelona": plantilla(FILA_TER_STEGEN)},
     )
 
-    jugadores = obtener(2025, tmp_path / "datos", web)
+    jugadores = obtener(2025, web)
 
     assert [(j["equipo"], j["equipos"]) for j in jugadores] == [
         ("Girona FC", ["Girona FC", "FC Barcelona"])
     ]
 
 
-def test_el_jugador_repetido_ocupa_el_lugar_de_su_primera_aparicion(tmp_path):
+def test_el_jugador_repetido_ocupa_el_lugar_de_su_primera_aparicion(bd):
     web = web_con_plantillas(
         2025,
         {
@@ -393,12 +464,12 @@ def test_el_jugador_repetido_ocupa_el_lugar_de_su_primera_aparicion(tmp_path):
         },
     )
 
-    jugadores = obtener(2025, tmp_path / "datos", web)
+    jugadores = obtener(2025, web)
 
     assert [j["id"] for j in jugadores] == ["74857", "100", "200", "300"]
 
 
-def test_el_nombre_y_la_posicion_de_un_jugador_repetido_son_los_de_su_primera_plantilla(tmp_path):
+def test_el_nombre_y_la_posicion_de_un_jugador_repetido_son_los_de_su_primera_plantilla(bd):
     web = web_con_plantillas(
         2025,
         {
@@ -407,19 +478,19 @@ def test_el_nombre_y_la_posicion_de_un_jugador_repetido_son_los_de_su_primera_pl
         },
     )
 
-    jugadores = obtener(2025, tmp_path / "datos", web)
+    jugadores = obtener(2025, web)
 
     assert [(j["nombre"], j["posicion"]) for j in jugadores] == [("Marc ter Stegen", "Portero")]
 
 
-def test_el_fichero_guarda_al_jugador_repetido_una_sola_vez_igual_que_la_lista_devuelta(tmp_path):
+def test_la_base_guarda_al_jugador_repetido_una_sola_vez_con_sus_dos_equipos(bd):
     web = web_con_plantillas(
         2025,
         {"FC Barcelona": plantilla(FILA_TER_STEGEN), "Girona FC": plantilla(FILA_TER_STEGEN)},
     )
 
-    jugadores = obtener(2025, tmp_path / "datos", web)
+    obtener(2025, web)
 
-    guardado = json.loads((tmp_path / "datos" / "jugadores_2025.json").read_text(encoding="utf-8"))
-    assert [j["id"] for j in guardado] == ["74857"]
-    assert guardado == jugadores
+    assert jugadores_en_la_base(bd, 2025) == [
+        (2025, "74857", "Marc ter Stegen", "Portero", "FC Barcelona", ["FC Barcelona", "Girona FC"])
+    ]
