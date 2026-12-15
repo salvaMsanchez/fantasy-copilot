@@ -27,7 +27,7 @@ from fantasy_copilot.evaluacion import (
     leer_conjunto,
 )
 from fantasy_copilot.indice import ErrorInsightNoNormalizado, Indice
-from fantasy_copilot.insights import ErrorInsightsGuardados, extraer_insights
+from fantasy_copilot.insights import extraer_insights
 from fantasy_copilot.jugadores import ErrorTransfermarkt, obtener_jugadores
 from fantasy_copilot.normalizacion import ErrorDecisionesGuardadas, normalizar_insights
 from fantasy_copilot.plantilla import ErrorPlantilla, cargar_plantilla, resolver_plantilla
@@ -52,7 +52,6 @@ ERRORES_PREVISTOS = (
     ErrorConfiguracion,
     ErrorTransfermarkt,
     ErrorYouTube,
-    ErrorInsightsGuardados,
     ErrorDecisionesGuardadas,
     ErrorInsightNoNormalizado,
     ErrorPlantilla,
@@ -205,7 +204,7 @@ def _ingesta(jornada: int, temporada: int, servicios: Servicios) -> None:
         preparar_textos(sin_copias),
         jornada=jornada,
         temporada=temporada,
-        datos_dir=datos_dir,
+        bd_url=configuracion.bd_url,
         modelo=configuracion.modelo_extraccion,
         cliente=texto,
         proveedor=configuracion.proveedor,

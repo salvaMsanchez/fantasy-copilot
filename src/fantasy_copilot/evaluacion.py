@@ -2,7 +2,6 @@ import asyncio
 import json
 import math
 import os
-import tempfile
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -10,7 +9,7 @@ from pathlib import Path
 
 from fantasy_copilot.agente import PREGUNTA, TAMANO_ONCE, TOP_K, recomendar_once
 from fantasy_copilot.indice import identificador
-from fantasy_copilot.insights import ACCIONES, CRITERIOS, extraer_insights
+from fantasy_copilot.insights import ACCIONES, CRITERIOS, extraer_sin_guardar
 from fantasy_copilot.normalizacion import resolver_nombre
 from fantasy_copilot.plantilla import POSICIONES, ErrorPlantilla, clave_nombre
 from fantasy_copilot.proveedores import ERRORES_API, describir_error
@@ -98,37 +97,33 @@ def evaluar_extraccion(
 
     detalle = []
     extraidos_con_texto = []
-    # Cada texto se extrae en su propia carpeta temporal: así se ignora lo ya procesado en
-    # la jornada y no se escribe nada en ella.
-    with tempfile.TemporaryDirectory() as temporal:
-        for posicion, texto in enumerate(textos):
-            entrada = {campo: texto[campo] for campo in CAMPOS_TEXTO}
-            resultado = extraer_insights(
-                [entrada],
-                jornada=texto["jornada"],
-                temporada=texto["temporada"],
-                datos_dir=Path(temporal) / str(posicion),
-                modelo=modelo,
-                cliente=cliente,
-                proveedor=proveedor,
-                esperar=esperar,
-            )
-            extraidos_con_texto += [
-                {"insight": extraido, "texto": texto["texto"]} for extraido in resultado["insights"]
-            ]
-            esperados = _recuento_insights(texto["insights_esperados"])
-            extraidos = _recuento_insights(resultado["insights"])
-            correctos = sum((esperados & extraidos).values())
-            detalle.append(
-                {
-                    "video_id": texto["video_id"],
-                    "chunk": texto["chunk"],
-                    "correctos": correctos,
-                    "omitidos": esperados.total() - correctos,
-                    "inventados": extraidos.total() - correctos,
-                    "fallido": bool(resultado["fallidos"]),
-                }
-            )
+    # Cada texto se extrae sin guardar: así se ignora lo ya procesado en la jornada y no se
+    # escribe nada en la base.
+    for texto in textos:
+        entrada = {campo: texto[campo] for campo in CAMPOS_TEXTO}
+        resultado = extraer_sin_guardar(
+            [entrada],
+            modelo=modelo,
+            cliente=cliente,
+            proveedor=proveedor,
+            esperar=esperar,
+        )
+        extraidos_con_texto += [
+            {"insight": extraido, "texto": texto["texto"]} for extraido in resultado["insights"]
+        ]
+        esperados = _recuento_insights(texto["insights_esperados"])
+        extraidos = _recuento_insights(resultado["insights"])
+        correctos = sum((esperados & extraidos).values())
+        detalle.append(
+            {
+                "video_id": texto["video_id"],
+                "chunk": texto["chunk"],
+                "correctos": correctos,
+                "omitidos": esperados.total() - correctos,
+                "inventados": extraidos.total() - correctos,
+                "fallido": bool(resultado["fallidos"]),
+            }
+        )
 
     correctos, omitidos, inventados = (
         sum(item[clave] for item in detalle) for clave in ("correctos", "omitidos", "inventados")
