@@ -63,6 +63,7 @@ def redactar(resultado: dict) -> str:
     partes = [
         f"# Evaluación del {resultado['fecha']}",
         "## Modelos\n\n"
+        f"- Proveedor: `{modelos['proveedor']}` (los embeddings, siempre de OpenAI)\n"
         f"- Extracción: `{modelos['extraccion']}`\n"
         f"- Normalización: `{modelos['normalizacion']}`\n"
         f"- Agente y juez de las fidelidades: `{modelos['agente']}`\n"

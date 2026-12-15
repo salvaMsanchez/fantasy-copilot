@@ -6,6 +6,8 @@ import pytest
 from fantasy_copilot.configuracion import ErrorConfiguracion, cargar_configuracion
 
 VARIABLES = (
+    "FANTASY_PROVEEDOR",
+    "ANTHROPIC_API_KEY",
     "OPENAI_API_KEY",
     "YOUTUBE_API_KEY",
     "WEBSHARE_PROXY_USERNAME",
@@ -30,7 +32,8 @@ def entorno_aislado(tmp_path, monkeypatch):
     os.environ.update(original)
 
 
-def test_sin_variables_usa_los_valores_por_defecto():
+def test_sin_variables_usa_los_valores_por_defecto(monkeypatch):
+    monkeypatch.setenv("FANTASY_PROVEEDOR", "openai")
     config = cargar_configuracion()
 
     assert config.modelo_extraccion == "gpt-5.4-nano"
@@ -41,6 +44,7 @@ def test_sin_variables_usa_los_valores_por_defecto():
 
 
 def test_una_variable_cambia_su_valor_y_deja_el_resto_por_defecto(monkeypatch):
+    monkeypatch.setenv("FANTASY_PROVEEDOR", "openai")
     monkeypatch.setenv("FANTASY_MODELO_AGENTE", "otro-modelo")
     monkeypatch.setenv("FANTASY_DATOS_DIR", "/tmp/fc")
 
@@ -174,3 +178,66 @@ def test_el_texto_del_proxy_no_contiene_la_contrasena(monkeypatch):
     texto = f"{proxy!s} {proxy!r}"
 
     assert "secreto-contrasena-proxy" not in texto
+
+
+# --- Proveedor de los modelos de texto ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("valor", "proveedor"),
+    [(None, "anthropic"), ("", "anthropic"), ("openai", "openai"), (" Anthropic ", "anthropic")],
+    ids=["sin_variable", "vacia", "openai", "mayusculas_y_espacios"],
+)
+def test_el_proveedor_es_anthropic_por_defecto_y_se_lee_sin_mayusculas_ni_espacios(
+    monkeypatch, valor, proveedor
+):
+    if valor is not None:
+        monkeypatch.setenv("FANTASY_PROVEEDOR", valor)
+
+    assert cargar_configuracion().proveedor == proveedor
+
+
+def test_con_anthropic_y_sin_modelos_definidos_usa_los_modelos_por_defecto_de_anthropic():
+    config = cargar_configuracion()
+
+    assert {
+        "extraccion": config.modelo_extraccion,
+        "normalizacion": config.modelo_normalizacion,
+        "agente": config.modelo_agente,
+        "embeddings": config.modelo_embeddings,
+    } == {
+        "extraccion": "claude-sonnet-5-5",
+        "normalizacion": "claude-sonnet-5-5",
+        "agente": "claude-opus-5-5",
+        "embeddings": "text-embedding-3-small",
+    }
+
+
+def test_con_anthropic_el_modelo_del_agente_definido_sustituye_solo_al_del_agente(monkeypatch):
+    monkeypatch.setenv("FANTASY_MODELO_AGENTE", "claude-haiku-de-prueba")
+
+    config = cargar_configuracion()
+
+    assert (config.modelo_agente, config.modelo_extraccion, config.modelo_normalizacion) == (
+        "claude-haiku-de-prueba",
+        "claude-sonnet-5-5",
+        "claude-sonnet-5-5",
+    )
+
+
+def test_con_anthropic_fantasy_modelo_embeddings_cambia_el_modelo_de_embeddings(monkeypatch):
+    monkeypatch.setenv("FANTASY_MODELO_EMBEDDINGS", "text-embedding-3-large")
+
+    assert cargar_configuracion().modelo_embeddings == "text-embedding-3-large"
+
+
+def test_la_clave_de_anthropic_se_lee_pero_no_aparece_en_la_representacion_de_la_configuracion(
+    monkeypatch,
+):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "clave-anthropic-de-prueba")
+
+    config = cargar_configuracion()
+    texto = f"{config!s} {config!r} {vars(config)}"
+
+    assert config.clave_anthropic == "clave-anthropic-de-prueba"
+    assert "clave-anthropic-de-prueba" not in texto

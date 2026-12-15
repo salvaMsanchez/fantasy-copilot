@@ -1,11 +1,12 @@
 import json
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
+import anthropic_falso as falso
 import pytest
 from ragas.llms.base import InstructorBaseRagasLLM
 from ragas.metrics.collections.faithfulness.util import (
@@ -27,6 +28,8 @@ MODELOS = {
     "FANTASY_MODELO_EMBEDDINGS": "modelo-embeddings-prueba",
 }
 VARIABLES = (
+    "FANTASY_PROVEEDOR",
+    "ANTHROPIC_API_KEY",
     "OPENAI_API_KEY",
     "YOUTUBE_API_KEY",
     "WEBSHARE_PROXY_USERNAME",
@@ -38,10 +41,14 @@ VARIABLES = (
 
 @pytest.fixture(autouse=True)
 def datos(tmp_path, monkeypatch):
-    """Entorno aislado con claves de prueba, modelos reconocibles y los datos en `tmp_path`."""
+    """Entorno aislado con claves de prueba, modelos reconocibles y los datos en `tmp_path`.
+
+    El proveedor es OpenAI y no hay clave de Anthropic; los tests de Anthropic lo cambian.
+    """
     for variable in VARIABLES:
         monkeypatch.delenv(variable, raising=False)
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FANTASY_PROVEEDOR", "openai")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-prueba")
     monkeypatch.setenv("FANTASY_DATOS_DIR", str(tmp_path / "datos"))
     for variable, modelo in MODELOS.items():
@@ -1017,3 +1024,205 @@ def test_los_puntos_provisionales_de_la_jornada_no_se_guardan(capsys, datos):
     evaluar(capsys, con=servicios(futbolfantasy=web))
 
     assert not (datos / str(TEMPORADA) / "j03" / "puntos.json").exists()
+
+
+# --- Proveedor de los modelos de texto ----------------------------------------------------------
+
+CLAVE_ANTHROPIC = "clave-anthropic-de-prueba"
+
+
+@pytest.fixture
+def con_anthropic(monkeypatch):
+    monkeypatch.setenv("FANTASY_PROVEEDOR", "anthropic")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", CLAVE_ANTHROPIC)
+
+
+def servicios_con_anthropic(anthropic_falso=None, **opciones):
+    """Servicios en los que el cliente de Anthropic se crea con la clave que recibe."""
+    anthropic_falso = anthropic_falso or falso.AnthropicFalso(falso.como_openai(OpenAIFalso()))
+    return replace(servicios(**opciones), anthropic=anthropic_falso.cliente)
+
+
+def test_con_anthropic_sin_su_clave_evaluar_termina_con_el_error_de_la_variable(
+    capsys, datos, monkeypatch
+):
+    preparar(datos)
+    monkeypatch.setenv("FANTASY_PROVEEDOR", "anthropic")
+
+    resultado = evaluar(capsys, con=servicios_con_anthropic())
+
+    assert resultado.codigo != 0
+    assert "Falta la variable de entorno ANTHROPIC_API_KEY" in resultado.errores
+
+
+def test_con_anthropic_sin_su_clave_evaluar_no_hace_ninguna_peticion_a_servicios_externos(
+    capsys, datos, monkeypatch
+):
+    preparar(datos)
+    monkeypatch.setenv("FANTASY_PROVEEDOR", "anthropic")
+    cliente = OpenAIQueCuenta()
+    web, futbolfantasy = transfermarkt(), WebFalsa({})
+    anthropic_falso = falso.AnthropicFalso(falso.como_openai(OpenAIFalso()))
+    con = replace(
+        servicios_con_anthropic(anthropic_falso, cliente=cliente, futbolfantasy=futbolfantasy),
+        transfermarkt=web,
+    )
+    juez = JuezQueCuenta(cliente)
+    con.juez = lambda clave, modelo: juez
+
+    evaluar(capsys, con=con)
+
+    peticiones = {
+        "openai": cliente.peticiones,
+        "anthropic": len(anthropic_falso.peticiones),
+        "web": len(web.urls) + len(futbolfantasy.urls),
+    }
+    assert peticiones == {"openai": 0, "anthropic": 0, "web": 0}
+
+
+def test_un_proveedor_no_admitido_evaluar_termina_con_error_que_nombra_el_valor_y_los_admitidos(
+    capsys, datos, monkeypatch
+):
+    preparar(datos)
+    monkeypatch.setenv("FANTASY_PROVEEDOR", "gemini")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", CLAVE_ANTHROPIC)
+
+    resultado = evaluar(capsys, con=servicios_con_anthropic())
+
+    assert resultado.codigo != 0
+    assert [p for p in ("gemini", "anthropic", "openai") if p not in resultado.errores] == []
+
+
+def test_un_proveedor_no_admitido_evaluar_no_hace_ninguna_peticion_a_servicios_externos(
+    capsys, datos, monkeypatch
+):
+    preparar(datos)
+    monkeypatch.setenv("FANTASY_PROVEEDOR", "gemini")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", CLAVE_ANTHROPIC)
+    cliente = OpenAIQueCuenta()
+    web, futbolfantasy = transfermarkt(), WebFalsa({})
+    anthropic_falso = falso.AnthropicFalso(falso.como_openai(OpenAIFalso()))
+    con = replace(
+        servicios_con_anthropic(anthropic_falso, cliente=cliente, futbolfantasy=futbolfantasy),
+        transfermarkt=web,
+    )
+    juez = JuezQueCuenta(cliente)
+    con.juez = lambda clave, modelo: juez
+
+    evaluar(capsys, con=con)
+
+    peticiones = {
+        "openai": cliente.peticiones,
+        "anthropic": len(anthropic_falso.peticiones),
+        "web": len(web.urls) + len(futbolfantasy.urls),
+    }
+    assert peticiones == {"openai": 0, "anthropic": 0, "web": 0}
+
+
+def test_con_anthropic_sin_clave_de_openai_evaluar_termina_con_error_que_la_nombra(
+    capsys, datos, monkeypatch, con_anthropic
+):
+    preparar(datos)
+    monkeypatch.delenv("OPENAI_API_KEY")
+
+    resultado = evaluar(capsys, con=servicios_con_anthropic())
+
+    assert resultado.codigo != 0
+    assert "OPENAI_API_KEY" in resultado.errores
+
+
+@pytest.mark.parametrize("proveedor", ["anthropic", "openai"])
+def test_el_informe_da_el_proveedor_de_los_modelos(capsys, datos, monkeypatch, proveedor):
+    preparar(datos)
+    monkeypatch.setenv("FANTASY_PROVEEDOR", proveedor)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", CLAVE_ANTHROPIC)
+
+    evaluar(capsys, con=servicios_con_anthropic())
+
+    assert proveedor in informe(datos)
+
+
+@pytest.mark.parametrize(
+    ("proveedor", "clave"),
+    [("anthropic", CLAVE_ANTHROPIC), ("openai", "sk-openai-de-prueba")],
+)
+def test_evaluar_crea_el_juez_con_la_clave_del_proveedor_y_el_modelo_del_agente(
+    capsys, datos, monkeypatch, proveedor, clave
+):
+    preparar(datos)
+    monkeypatch.setenv("FANTASY_PROVEEDOR", proveedor)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", CLAVE_ANTHROPIC)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-de-prueba")
+    recibidos = []
+    juez = JuezFalso()
+    con = servicios_con_anthropic()
+    con.juez = lambda clave, modelo: recibidos.append((clave, modelo)) or juez
+
+    evaluar(capsys, con=con)
+
+    assert set(recibidos) == {(clave, MODELOS["FANTASY_MODELO_AGENTE"])}
+
+
+@pytest.fixture
+def peticiones_http(monkeypatch):
+    """Sustituye el transporte HTTP de los SDK: guarda (host, modelo) y responde con un 400."""
+    import httpx
+    import httpx2
+
+    enviadas = []
+    for libreria in (httpx, httpx2):
+
+        async def responder(self, request, libreria=libreria):
+            cuerpo = json.loads(request.content or b"{}")
+            enviadas.append((request.url.host, cuerpo.get("model")))
+            return libreria.Response(
+                400,
+                json={"error": {"type": "invalid_request_error", "message": "rechazada"}},
+                request=request,
+            )
+
+        monkeypatch.setattr(libreria.AsyncHTTPTransport, "handle_async_request", responder)
+    return enviadas
+
+
+@pytest.mark.parametrize(
+    ("proveedor", "host"), [("anthropic", "api.anthropic.com"), ("openai", "api.openai.com")]
+)
+def test_el_juez_de_los_servicios_reales_pide_al_proveedor_elegido_con_el_modelo_recibido(
+    monkeypatch, peticiones_http, proveedor, host
+):
+    import asyncio
+
+    from fantasy_copilot.comandos import _servicios_reales
+
+    monkeypatch.setenv("FANTASY_PROVEEDOR", proveedor)
+    juez = _servicios_reales().juez("clave-de-prueba", "modelo-del-agente")
+
+    with pytest.raises(Exception):  # noqa: B017 - la API sustituida rechaza la petición
+        asyncio.run(juez.agenerate("Di algo", StatementGeneratorOutput))
+
+    assert set(peticiones_http) == {(host, "modelo-del-agente")}
+
+
+class JuezQueRechazaLaClave(JuezFalso):
+    """Hace de juez de RAGAS sobre Anthropic cuando la API rechaza la clave y la repite."""
+
+    async def agenerate(self, prompt, response_model):
+        raise falso.error_de_autenticacion(CLAVE_ANTHROPIC)
+
+
+def test_con_anthropic_la_clave_devuelta_por_la_api_no_aparece_en_la_salida_ni_en_los_ficheros(
+    capsys, datos, con_anthropic
+):
+    preparar(datos)
+    rechaza_la_clave = falso.AnthropicFalso(falso.en_orden(falso.autenticacion_fallida()))
+    con = servicios_con_anthropic(rechaza_la_clave)
+    juez = JuezQueRechazaLaClave()
+    con.juez = lambda clave, modelo: juez
+
+    resultado = evaluar(capsys, con=con)
+
+    assert rechaza_la_clave.peticiones, "La evaluación no ha llegado a pedir nada a Anthropic"
+    ficheros = [f.read_text(encoding="utf-8") for f in datos.rglob("*") if f.is_file()]
+    textos = [resultado.salida, resultado.errores, *ficheros]
+    assert [t for t in textos if CLAVE_ANTHROPIC in t] == []

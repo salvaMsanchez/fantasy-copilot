@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
+import anthropic_falso as falso
 import openai
 import pytest
 from youtube_transcript_api import TranscriptsDisabled
@@ -21,6 +22,8 @@ JORNADA = 12
 TEMPORADA = 2026
 
 VARIABLES = (
+    "FANTASY_PROVEEDOR",
+    "ANTHROPIC_API_KEY",
     "OPENAI_API_KEY",
     "YOUTUBE_API_KEY",
     "WEBSHARE_PROXY_USERNAME",
@@ -35,10 +38,14 @@ VARIABLES = (
 
 @pytest.fixture(autouse=True)
 def datos(tmp_path, monkeypatch):
-    """Entorno aislado con claves de prueba y la carpeta de datos dentro de `tmp_path`."""
+    """Entorno aislado con claves de prueba y la carpeta de datos dentro de `tmp_path`.
+
+    El proveedor es OpenAI y no hay clave de Anthropic; los tests de Anthropic lo cambian.
+    """
     for variable in VARIABLES:
         monkeypatch.delenv(variable, raising=False)
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FANTASY_PROVEEDOR", "openai")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-prueba")
     monkeypatch.setenv("YOUTUBE_API_KEY", "yt-prueba")
     monkeypatch.setenv("FANTASY_DATOS_DIR", str(tmp_path / "datos"))
@@ -809,3 +816,258 @@ def test_la_misma_transcripcion_en_canales_distintos_se_extrae_en_los_dos(capsys
     )
 
     assert cliente.extracciones == 2
+
+
+# --- Proveedor de los modelos de texto ----------------------------------------------------------
+
+CLAVE_ANTHROPIC = "clave-anthropic-de-prueba"
+COMANDOS = pytest.mark.parametrize("comando", ["ingesta", "recomendar"])
+
+
+@pytest.fixture
+def con_anthropic(monkeypatch):
+    monkeypatch.setenv("FANTASY_PROVEEDOR", "anthropic")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", CLAVE_ANTHROPIC)
+
+
+class OpenAISoloEmbeddings(OpenAIFalso):
+    """Con el proveedor Anthropic, a OpenAI solo se le piden embeddings."""
+
+    def _crear(self, **peticion):
+        raise AssertionError("Con el proveedor anthropic no se piden textos a OpenAI")
+
+
+def servicios_con_anthropic(anthropic_falso, openai_falso=None):
+    """Servicios en los que el cliente de Anthropic se crea con la clave que recibe."""
+    openai_falso = openai_falso or OpenAISoloEmbeddings()
+    return Servicios(
+        youtube=lambda clave: YouTubeFalso(),
+        transcripciones=TranscripcionesFalsas(),
+        transfermarkt=TransfermarktFalso(),
+        openai=lambda clave: openai_falso,
+        anthropic=anthropic_falso.cliente,
+        esperar=lambda segundos: None,
+    )
+
+
+def anthropic_que_responde():
+    return falso.AnthropicFalso(falso.como_openai(OpenAIFalso()))
+
+
+class Registro:
+    """Las peticiones hechas a YouTube, a las transcripciones, a Transfermarkt y a OpenAI."""
+
+    def __init__(self):
+        self.peticiones = []
+        registro = self
+
+        class YouTube(YouTubeFalso):
+            def _canal(self, **parametros):
+                registro.peticiones.append("youtube")
+                return super()._canal(**parametros)
+
+            def _pagina(self, **parametros):
+                registro.peticiones.append("youtube")
+                return super()._pagina(**parametros)
+
+        class Transcripciones(TranscripcionesFalsas):
+            def fetch(self, video_id, **parametros):
+                registro.peticiones.append("transcripciones")
+                return super().fetch(video_id, **parametros)
+
+        class Transfermarkt(TransfermarktFalso):
+            def get(self, url, **parametros):
+                registro.peticiones.append("transfermarkt")
+                return super().get(url, **parametros)
+
+        class OpenAI(OpenAIFalso):
+            def _crear(self, **peticion):
+                registro.peticiones.append("openai")
+                return super()._crear(**peticion)
+
+            def _embeddings(self, **peticion):
+                registro.peticiones.append("openai")
+                return super()._embeddings(**peticion)
+
+        self.youtube, self.transcripciones = YouTube(), Transcripciones()
+        self.transfermarkt, self.openai = Transfermarkt(), OpenAI()
+
+    def servicios(self, anthropic_falso):
+        return Servicios(
+            youtube=lambda clave: self.youtube,
+            transcripciones=self.transcripciones,
+            transfermarkt=self.transfermarkt,
+            openai=lambda clave: self.openai,
+            anthropic=anthropic_falso.cliente,
+            esperar=lambda segundos: None,
+        )
+
+
+def preparar(capsys, comando):
+    """Para `recomendar`, deja ingerida la jornada con el proveedor OpenAI del entorno aislado."""
+    if comando == "recomendar":
+        assert ingesta(capsys).codigo == 0
+
+
+def lanzar(capsys, comando, tmp_path, con):
+    if comando == "ingesta":
+        return ingesta(capsys, con=con)
+    return recomendar(capsys, escribir_plantilla(tmp_path), con=con)
+
+
+def peticiones_externas(capsys, comando, tmp_path):
+    registro, anthropic_falso = Registro(), anthropic_que_responde()
+    lanzar(capsys, comando, tmp_path, con=registro.servicios(anthropic_falso))
+    return registro.peticiones + ["anthropic" for _ in anthropic_falso.peticiones]
+
+
+@COMANDOS
+def test_un_proveedor_no_admitido_termina_con_error_que_nombra_el_valor_y_los_admitidos(
+    capsys, monkeypatch, tmp_path, comando
+):
+    preparar(capsys, comando)
+    monkeypatch.setenv("FANTASY_PROVEEDOR", "gemini")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", CLAVE_ANTHROPIC)
+
+    con = servicios_con_anthropic(anthropic_que_responde())
+
+    resultado = lanzar(capsys, comando, tmp_path, con=con)
+
+    assert resultado.codigo != 0
+    assert [p for p in ("gemini", "anthropic", "openai") if p not in resultado.errores] == []
+
+
+@COMANDOS
+def test_un_proveedor_no_admitido_no_hace_ninguna_peticion_a_servicios_externos(
+    capsys, monkeypatch, tmp_path, comando
+):
+    preparar(capsys, comando)
+    monkeypatch.setenv("FANTASY_PROVEEDOR", "gemini")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", CLAVE_ANTHROPIC)
+
+    assert peticiones_externas(capsys, comando, tmp_path) == []
+
+
+@COMANDOS
+def test_con_anthropic_sin_su_clave_el_comando_termina_con_el_error_de_la_variable(
+    capsys, monkeypatch, tmp_path, comando
+):
+    preparar(capsys, comando)
+    monkeypatch.setenv("FANTASY_PROVEEDOR", "anthropic")
+
+    con = servicios_con_anthropic(anthropic_que_responde())
+
+    resultado = lanzar(capsys, comando, tmp_path, con=con)
+
+    assert resultado.codigo != 0
+    assert "Falta la variable de entorno ANTHROPIC_API_KEY" in resultado.errores
+
+
+@COMANDOS
+def test_con_anthropic_sin_su_clave_no_se_hace_ninguna_peticion_a_servicios_externos(
+    capsys, monkeypatch, tmp_path, comando
+):
+    preparar(capsys, comando)
+    monkeypatch.setenv("FANTASY_PROVEEDOR", "anthropic")
+
+    assert peticiones_externas(capsys, comando, tmp_path) == []
+
+
+@COMANDOS
+def test_con_anthropic_sin_clave_de_openai_el_comando_termina_con_error_que_la_nombra(
+    capsys, monkeypatch, tmp_path, comando
+):
+    preparar(capsys, comando)
+    monkeypatch.setenv("FANTASY_PROVEEDOR", "anthropic")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", CLAVE_ANTHROPIC)
+    monkeypatch.delenv("OPENAI_API_KEY")
+
+    con = servicios_con_anthropic(anthropic_que_responde())
+
+    resultado = lanzar(capsys, comando, tmp_path, con=con)
+
+    assert resultado.codigo != 0
+    assert "OPENAI_API_KEY" in resultado.errores
+
+
+def test_con_anthropic_la_ingesta_deja_los_insights_resueltos_contra_la_lista_oficial(
+    capsys, datos, con_anthropic
+):
+    resultado = ingesta(capsys, con=servicios_con_anthropic(anthropic_que_responde()))
+
+    assert resultado.codigo == 0
+    guardados = json.loads(normalizados(datos).read_text(encoding="utf-8"))
+    resueltos = [(i["nombre_transcrito"], i["jugador_id"]) for i in guardados]
+    assert resueltos == [("Rafiña", "411295")]
+
+
+def test_con_anthropic_y_sin_modelos_definidos_cada_etapa_pide_su_modelo_por_defecto(
+    capsys, tmp_path, con_anthropic
+):
+    anthropic_falso = anthropic_que_responde()
+    ingesta(capsys, con=servicios_con_anthropic(anthropic_falso))
+    recomendar(capsys, escribir_plantilla(tmp_path), con=servicios_con_anthropic(anthropic_falso))
+
+    modelos = {}
+    for peticion in anthropic_falso.peticiones:
+        modelos.setdefault(falso.etapa(peticion), set()).add(peticion["model"])
+    assert modelos == {
+        "insights_extraidos": {"claude-sonnet-5-5"},
+        "jugador_resuelto": {"claude-sonnet-5-5"},
+        "resumen_jugador": {"claude-opus-5-5"},
+        "recomendacion_once": {"claude-opus-5-5"},
+    }
+
+
+def test_con_anthropic_recomendar_imprime_el_once_seguido_de_advertencias_y_resumen(
+    capsys, tmp_path, con_anthropic
+):
+    ingesta(capsys, con=servicios_con_anthropic(anthropic_que_responde()))
+
+    resultado = recomendar(
+        capsys, escribir_plantilla(tmp_path), con=servicios_con_anthropic(anthropic_que_responde())
+    )
+
+    assert resultado.codigo == 0
+    lineas = resultado.salida.splitlines()
+
+    def linea_con(texto):
+        return next((n for n, linea in enumerate(lineas) if texto in linea), None)
+
+    del_once = [linea_con(JUSTIFICACION[jugador["nombre"]]) for jugador in ONCE]
+    assert None not in del_once, resultado.salida
+    for jugador, indice in zip(ONCE, del_once, strict=True):
+        assert jugador["nombre"] in lineas[indice] and jugador["posicion"] in lineas[indice]
+        assert re.search(r"0[.,]75|75\s?%", lineas[indice]), lineas[indice]
+    assert max(del_once) < linea_con(ADVERTENCIA) < linea_con(RESUMEN_FINAL)
+
+
+def textos_de_los_ficheros(carpeta):
+    return [f.read_text(encoding="utf-8") for f in carpeta.rglob("*") if f.is_file()]
+
+
+def test_con_anthropic_la_clave_devuelta_por_la_api_no_sale_en_la_ingesta_ni_en_sus_ficheros(
+    capsys, datos, con_anthropic
+):
+    rechaza_la_clave = falso.AnthropicFalso(falso.en_orden(falso.autenticacion_fallida()))
+
+    resultado = ingesta(capsys, con=servicios_con_anthropic(rechaza_la_clave))
+
+    assert rechaza_la_clave.peticiones, "La ingesta no ha llegado a pedir nada a Anthropic"
+    textos = [resultado.salida, resultado.errores, *textos_de_los_ficheros(datos)]
+    assert [t for t in textos if CLAVE_ANTHROPIC in t] == []
+
+
+def test_con_anthropic_la_clave_devuelta_por_la_api_no_aparece_en_la_salida_de_recomendar(
+    capsys, tmp_path, con_anthropic
+):
+    ingesta(capsys, con=servicios_con_anthropic(anthropic_que_responde()))
+    rechaza_la_clave = falso.AnthropicFalso(falso.en_orden(falso.autenticacion_fallida()))
+
+    resultado = recomendar(
+        capsys, escribir_plantilla(tmp_path), con=servicios_con_anthropic(rechaza_la_clave)
+    )
+
+    assert rechaza_la_clave.peticiones, "La recomendación no ha llegado a pedir nada a Anthropic"
+    assert resultado.codigo != 0
+    assert CLAVE_ANTHROPIC not in resultado.salida + resultado.errores

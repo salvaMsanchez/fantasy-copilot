@@ -2,6 +2,7 @@ import json
 import re
 from types import SimpleNamespace
 
+import anthropic_falso as falso
 import openai
 import pytest
 
@@ -934,3 +935,130 @@ def test_un_nombre_con_error_api_antes_de_la_interrupcion_se_vuelve_a_consultar(
     resolver_tres(tmp_path, openai_falso)
 
     assert consultados(openai_falso) == ["Rafiña", "Pedri"]
+
+
+# --- Con el proveedor Anthropic -----------------------------------------------------------------
+
+RAPHINHA_123 = oficial("123", "Raphinha", "Extremo izquierdo", "FC Barcelona")
+CON_RAPHINHA_123 = [*CON_EQUIPOS, RAPHINHA_123]
+
+
+def normalizar_con_anthropic(insights, datos_dir, responder, oficiales=CON_RAPHINHA_123):
+    anthropic_falso = falso.AnthropicFalso(responder)
+    resultado = normalizar_insights(
+        insights,
+        oficiales,
+        jornada=12,
+        temporada=2026,
+        datos_dir=datos_dir,
+        modelo="claude-sonnet-5-5",
+        cliente=anthropic_falso.cliente(),
+        proveedor="anthropic",
+    )
+    return resultado, anthropic_falso
+
+
+def pide_lista_oficial_y_elige_123():
+    return falso.en_orden(
+        falso.pide(("toolu_01", "buscar_en_lista_oficial", {"nombre": "Rafiña"})),
+        falso.en_json({"jugador_id": "123"}),
+    )
+
+
+def test_con_anthropic_tras_buscar_en_la_lista_oficial_el_nombre_queda_resuelto_al_elegido(
+    tmp_path,
+):
+    resultado, _ = normalizar_con_anthropic(
+        [insight("Rafiña")], tmp_path, pide_lista_oficial_y_elige_123()
+    )
+
+    assert [i["jugador_id"] for i in resultado["insights"]] == ["123"]
+
+
+def test_con_anthropic_el_modelo_recibe_el_resultado_de_la_herramienta_que_pide(tmp_path):
+    responder = falso.en_orden(
+        falso.pide(("toolu_01", "buscar_en_lista_oficial", {"nombre": "Pepelu"})),
+        falso.en_json({"jugador_id": None}),
+    )
+
+    _, anthropic_falso = normalizar_con_anthropic([insight("Rafiña")], tmp_path, responder)
+
+    recibido = falso.resultados(anthropic_falso.peticiones)["toolu_01"]
+    assert mencionados(recibido, "id", CON_RAPHINHA_123) == {"500101"}
+
+
+def test_con_anthropic_con_dos_llamadas_por_turno_la_cuarta_no_se_ejecuta(tmp_path):
+    responder = falso.en_orden(
+        falso.pide(
+            ("toolu_01", "buscar_en_lista_oficial", {"nombre": "Raphinha"}),
+            ("toolu_02", "buscar_en_lista_oficial", {"nombre": "Gerard Moreno"}),
+        ),
+        falso.pide(
+            ("toolu_03", "buscar_en_lista_oficial", {"nombre": "Pepelu"}),
+            ("toolu_04", "buscar_por_equipo", {"equipo": "Getafe"}),
+        ),
+        falso.en_json({"jugador_id": "123"}),
+    )
+
+    _, anthropic_falso = normalizar_con_anthropic([insight("Rafiña")], tmp_path, responder)
+
+    recibido = falso.resultados(anthropic_falso.peticiones)
+    assert mencionados(recibido.get("toolu_03", ""), "id", CON_RAPHINHA_123) == {"500101"}
+    assert mencionados(recibido.get("toolu_04", ""), "id", CON_RAPHINHA_123) == set()
+
+
+def test_con_anthropic_agotadas_las_llamadas_se_pide_la_respuesta_final_y_resuelve_el_nombre(
+    tmp_path,
+):
+    turnos = iter(range(MAXIMO_DE_PETICIONES))
+
+    def responder(peticion):
+        if not falso.ofrece_herramientas(peticion):
+            return falso.en_json({"jugador_id": "123"})
+        turno = next(turnos, None)
+        if turno is None:
+            raise AssertionError("La resolución del nombre no termina")
+        return falso.pide((f"toolu_{turno}", "buscar_por_equipo", {"equipo": "Getafe"}))
+
+    resultado, anthropic_falso = normalizar_con_anthropic([insight("Rafiña")], tmp_path, responder)
+
+    ejecutadas = [
+        r
+        for r in falso.resultados(anthropic_falso.peticiones).values()
+        if mencionados(r, "id", CON_RAPHINHA_123)
+    ]
+    assert [i["jugador_id"] for i in resultado["insights"]] == ["123"]
+    assert len(ejecutadas) == 3
+
+
+def test_con_anthropic_un_error_de_la_api_al_resolver_un_nombre_se_reintenta(tmp_path):
+    responder = falso.en_orden(falso.error_api(), falso.en_json({"jugador_id": "123"}))
+
+    resultado, _ = normalizar_con_anthropic([insight("Rafiña")], tmp_path, responder)
+
+    assert [i["jugador_id"] for i in resultado["insights"]] == ["123"]
+
+
+def test_con_anthropic_un_error_de_la_api_que_persiste_elimina_el_nombre_con_error_api(tmp_path):
+    resultado, _ = normalizar_con_anthropic(
+        [insight("la mine", "la mine es duda")], tmp_path, falso.en_orden(falso.sin_conexion())
+    )
+
+    assert resultado["eliminados"] == [
+        {"nombre": "la mine", "quote": "la mine es duda", "motivo": "error_api"}
+    ]
+
+
+@pytest.mark.parametrize(
+    "no_valida", [falso.rechazada, falso.no_es_json], ids=["rechazo", "texto_que_no_es_json"]
+)
+def test_con_anthropic_un_rechazo_o_un_texto_no_json_elimina_el_nombre_por_respuesta_no_valida(
+    tmp_path, no_valida
+):
+    resultado, _ = normalizar_con_anthropic(
+        [insight("la mine", "la mine es duda")], tmp_path, falso.en_orden(no_valida())
+    )
+
+    assert resultado["eliminados"] == [
+        {"nombre": "la mine", "quote": "la mine es duda", "motivo": "respuesta_no_valida"}
+    ]

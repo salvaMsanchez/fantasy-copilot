@@ -5,12 +5,29 @@ from pathlib import Path
 
 from dotenv import dotenv_values
 
+from fantasy_copilot.proveedores import PROVEEDORES
+
 _SECRETAS = (
+    "ANTHROPIC_API_KEY",
     "OPENAI_API_KEY",
     "YOUTUBE_API_KEY",
     "WEBSHARE_PROXY_USERNAME",
     "WEBSHARE_PROXY_PASSWORD",
 )
+
+
+_MODELOS_POR_DEFECTO = {
+    "anthropic": {
+        "extraccion": "claude-sonnet-5-5",
+        "normalizacion": "claude-sonnet-5-5",
+        "agente": "claude-opus-5-5",
+    },
+    "openai": {
+        "extraccion": "gpt-5.4-nano",
+        "normalizacion": "gpt-5.4-nano",
+        "agente": "gpt-5.4-mini",
+    },
+}
 
 
 class ErrorConfiguracion(Exception):
@@ -43,11 +60,16 @@ class Proxy:
 @dataclass(frozen=True)
 class Configuracion:
     datos_dir: Path
+    proveedor: str
     modelo_extraccion: str
     modelo_normalizacion: str
     modelo_agente: str
     modelo_embeddings: str
     _secretos: _Secretos = field(repr=False)
+
+    @property
+    def clave_anthropic(self) -> str:
+        return self._obligatoria("ANTHROPIC_API_KEY")
 
     @property
     def clave_openai(self) -> str:
@@ -81,11 +103,21 @@ def cargar_configuracion() -> Configuracion:
     def valor(variable: str, por_defecto: str = "") -> str:
         return (entorno.get(variable) or "").strip() or por_defecto
 
+    recibido = valor("FANTASY_PROVEEDOR", "anthropic")
+    proveedor = recibido.lower()
+    if proveedor not in PROVEEDORES:
+        raise ErrorConfiguracion(
+            f"FANTASY_PROVEEDOR no admite {recibido!r}: los valores posibles son "
+            + " y ".join(PROVEEDORES)
+        )
+    modelos = _MODELOS_POR_DEFECTO[proveedor]
+
     return Configuracion(
         datos_dir=Path(valor("FANTASY_DATOS_DIR", "datos")),
-        modelo_extraccion=valor("FANTASY_MODELO_EXTRACCION", "gpt-5.4-nano"),
-        modelo_normalizacion=valor("FANTASY_MODELO_NORMALIZACION", "gpt-5.4-nano"),
-        modelo_agente=valor("FANTASY_MODELO_AGENTE", "gpt-5.4-mini"),
+        proveedor=proveedor,
+        modelo_extraccion=valor("FANTASY_MODELO_EXTRACCION", modelos["extraccion"]),
+        modelo_normalizacion=valor("FANTASY_MODELO_NORMALIZACION", modelos["normalizacion"]),
+        modelo_agente=valor("FANTASY_MODELO_AGENTE", modelos["agente"]),
         modelo_embeddings=valor("FANTASY_MODELO_EMBEDDINGS", "text-embedding-3-small"),
         _secretos=_Secretos({variable: valor(variable) for variable in _SECRETAS}),
     )

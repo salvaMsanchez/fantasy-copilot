@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from openai import OpenAIError
+from anthropic import APIError
 
 from fantasy_copilot import informe
 from fantasy_copilot.agente import ErrorRecomendacion, recomendar_once
@@ -31,6 +31,7 @@ from fantasy_copilot.insights import ErrorInsightsGuardados, extraer_insights
 from fantasy_copilot.jugadores import ErrorTransfermarkt, obtener_jugadores
 from fantasy_copilot.normalizacion import ErrorDecisionesGuardadas, normalizar_insights
 from fantasy_copilot.plantilla import ErrorPlantilla, cargar_plantilla, resolver_plantilla
+from fantasy_copilot.proveedores import ERRORES_API, describir_error
 from fantasy_copilot.puntos import ErrorPuntos, obtener_puntos
 from fantasy_copilot.textos import preparar_textos
 from fantasy_copilot.transcripciones import obtener_transcripciones, separar_copias
@@ -57,7 +58,7 @@ ERRORES_PREVISTOS = (
     ErrorPlantilla,
     ErrorRecomendacion,
     ErrorConjunto,
-    OpenAIError,
+    *ERRORES_API,
 )
 
 
@@ -72,6 +73,7 @@ class Servicios:
     transfermarkt: Any
     openai: Callable[[str], Any]
     esperar: Callable[[float], None]
+    anthropic: Callable[[str], Any] | None = None
     futbolfantasy: Any = None
     juez: Callable[[str, str], Any] | None = None
     ahora: Callable[[], datetime] | None = None
@@ -79,6 +81,7 @@ class Servicios:
 
 def _servicios_reales() -> Servicios:
     import requests
+    from anthropic import Anthropic, AsyncAnthropic
     from googleapiclient.discovery import build
     from openai import AsyncOpenAI, OpenAI
     from youtube_transcript_api import YouTubeTranscriptApi
@@ -86,6 +89,8 @@ def _servicios_reales() -> Servicios:
     def juez(clave: str, modelo: str):
         from fantasy_copilot.evaluacion import crear_juez
 
+        if cargar_configuracion().proveedor == "anthropic":
+            return crear_juez(modelo, AsyncAnthropic(api_key=clave), proveedor="anthropic")
         return crear_juez(modelo, AsyncOpenAI(api_key=clave))
 
     return Servicios(
@@ -94,6 +99,7 @@ def _servicios_reales() -> Servicios:
         transfermarkt=requests,
         openai=lambda clave: OpenAI(api_key=clave),
         esperar=time.sleep,
+        anthropic=lambda clave: Anthropic(api_key=clave),
         futbolfantasy=requests,
         juez=juez,
         ahora=lambda: datetime.now().astimezone(),
@@ -115,7 +121,8 @@ def main(argv: list[str] | None = None, servicios: Servicios | None = None) -> i
         else:
             _recomendar(argumentos.jornada, argumentos.temporada, argumentos.plantilla, servicios)
     except (_ErrorComando, *ERRORES_PREVISTOS) as error:
-        print(f"Error: {error}", file=sys.stderr)
+        mensaje = describir_error(error) if isinstance(error, APIError) else error
+        print(f"Error: {mensaje}", file=sys.stderr)
         return 1
     return 0
 
@@ -152,10 +159,20 @@ def _jornada(valor: str) -> int:
     return jornada
 
 
+def _clientes(configuracion, servicios: Servicios) -> tuple[Any, Any, str]:
+    """Clientes de OpenAI (embeddings) y de los modelos de texto, y la clave de estos."""
+    if configuracion.proveedor == "anthropic":
+        clave = configuracion.clave_anthropic
+        openai = servicios.openai(configuracion.clave_openai)
+        return openai, servicios.anthropic(clave), clave
+    openai = servicios.openai(configuracion.clave_openai)
+    return openai, openai, configuracion.clave_openai
+
+
 def _ingesta(jornada: int, temporada: int, servicios: Servicios) -> None:
     print(AVISO)
     configuracion = cargar_configuracion()
-    openai = servicios.openai(configuracion.clave_openai)
+    _, texto, _ = _clientes(configuracion, servicios)
     youtube = servicios.youtube(configuracion.clave_youtube)
     datos_dir = configuracion.datos_dir
 
@@ -178,7 +195,8 @@ def _ingesta(jornada: int, temporada: int, servicios: Servicios) -> None:
         temporada=temporada,
         datos_dir=datos_dir,
         modelo=configuracion.modelo_extraccion,
-        cliente=openai,
+        cliente=texto,
+        proveedor=configuracion.proveedor,
         esperar=servicios.esperar,
     )
     normalizacion = normalizar_insights(
@@ -188,7 +206,8 @@ def _ingesta(jornada: int, temporada: int, servicios: Servicios) -> None:
         temporada=temporada,
         datos_dir=datos_dir,
         modelo=configuracion.modelo_normalizacion,
-        cliente=openai,
+        cliente=texto,
+        proveedor=configuracion.proveedor,
     )
 
     obtenidas = sum(1 for transcripcion in transcripciones if transcripcion["estado"] == "ok")
@@ -214,7 +233,7 @@ def _recomendar(jornada: int, temporada: int, ruta_plantilla: Path, servicios: S
             f"No hay datos de la jornada {jornada} de la temporada {temporada}: ejecuta antes "
             f"fantasy-copilot ingesta --jornada {jornada} --temporada {temporada}"
         )
-    openai = servicios.openai(configuracion.clave_openai)
+    openai, texto, _ = _clientes(configuracion, servicios)
     jugadores = obtener_jugadores(
         temporada, datos_dir=datos_dir, cliente=servicios.transfermarkt, esperar=servicios.esperar
     )
@@ -228,7 +247,8 @@ def _recomendar(jornada: int, temporada: int, ruta_plantilla: Path, servicios: S
         temporada=temporada,
         indice=indice,
         modelo=configuracion.modelo_agente,
-        cliente=openai,
+        cliente=texto,
+        proveedor=configuracion.proveedor,
         esperar=servicios.esperar,
     )["recomendacion"]
 
@@ -248,6 +268,7 @@ def _recomendar(jornada: int, temporada: int, ruta_plantilla: Path, servicios: S
 def _evaluar(servicios: Servicios) -> None:
     print(AVISO_EVALUACION)
     configuracion = cargar_configuracion()
+    openai, texto, clave_texto = _clientes(configuracion, servicios)
     datos_dir = Path(configuracion.datos_dir)
     ficheros = {conjunto: fichero_conjunto(datos_dir, conjunto) for conjunto in CONJUNTOS}
     if not any(fichero.exists() for fichero in ficheros.values()):
@@ -255,7 +276,7 @@ def _evaluar(servicios: Servicios) -> None:
             "No hay ningún conjunto etiquetado; se esperaban "
             + ", ".join(str(fichero) for fichero in ficheros.values())
         )
-    # Se validan todos los conjuntos antes de pedir nada a OpenAI.
+    # Se validan todos los conjuntos antes de pedir nada a los modelos.
     conjuntos = {
         conjunto: leer_conjunto(datos_dir, conjunto)
         for conjunto, fichero in ficheros.items()
@@ -286,11 +307,10 @@ def _evaluar(servicios: Servicios) -> None:
                 ) from error
             casos.append({**caso, "plantilla": plantilla, "jugadores": jugadores})
 
-    openai = servicios.openai(configuracion.clave_openai)
     juez = None
     if "extraccion" in conjuntos or casos:
         try:
-            juez = servicios.juez(configuracion.clave_openai, configuracion.modelo_agente)
+            juez = servicios.juez(clave_texto, configuracion.modelo_agente)
         except ImportError as error:
             raise _ErrorComando(
                 f'Evaluar necesita el extra eval: pip install -e ".[eval]" ({error})'
@@ -302,26 +322,30 @@ def _evaluar(servicios: Servicios) -> None:
             datos_dir=datos_dir,
             jugadores_de=jugadores_de,
             modelo=configuracion.modelo_normalizacion,
-            cliente=openai,
+            cliente=texto,
+            proveedor=configuracion.proveedor,
         )
     extraccion = fidelidad_insights = None
     if "extraccion" in conjuntos:
         extraccion = evaluar_extraccion(
             datos_dir=datos_dir,
             modelo=configuracion.modelo_extraccion,
-            cliente=openai,
+            cliente=texto,
+            proveedor=configuracion.proveedor,
             esperar=servicios.esperar,
         )
         fidelidad_insights = evaluar_fidelidad_insights(extraccion, juez=juez)
     evaluados = None
     if casos is not None:
         evaluados = [
-            _evaluar_caso(caso, datos_dir, configuracion, openai, juez, servicios) for caso in casos
+            _evaluar_caso(caso, datos_dir, configuracion, (openai, texto), juez, servicios)
+            for caso in casos
         ]
 
     resultado = {
         "fecha": servicios.ahora().date().isoformat(),
         "modelos": {
+            "proveedor": configuracion.proveedor,
             "extraccion": configuracion.modelo_extraccion,
             "normalizacion": configuracion.modelo_normalizacion,
             "agente": configuracion.modelo_agente,
@@ -339,7 +363,8 @@ def _evaluar(servicios: Servicios) -> None:
     print(informe.resumen(resultado, ruta))
 
 
-def _evaluar_caso(caso, datos_dir, configuracion, openai, juez, servicios) -> dict:
+def _evaluar_caso(caso, datos_dir, configuracion, clientes, juez, servicios) -> dict:
+    openai, texto = clientes
     jornada, temporada, plantilla = caso["jornada"], caso["temporada"], caso["plantilla"]
     evaluado = {"jornada": jornada, "temporada": temporada}
 
@@ -382,7 +407,8 @@ def _evaluar_caso(caso, datos_dir, configuracion, openai, juez, servicios) -> di
             temporada=temporada,
             indice=indice,
             modelo=configuracion.modelo_agente,
-            cliente=openai,
+            cliente=texto,
+            proveedor=configuracion.proveedor,
             esperar=servicios.esperar,
         )
         once = evaluar_once(
@@ -392,7 +418,8 @@ def _evaluar_caso(caso, datos_dir, configuracion, openai, juez, servicios) -> di
             datos_dir=datos_dir,
             indice=indice,
             modelo=configuracion.modelo_agente,
-            cliente=openai,
+            cliente=texto,
+            proveedor=configuracion.proveedor,
             recomendacion=recomendacion,
         )
     except (ErrorRecomendacion, ErrorPuntos, ErrorPlantilla) as error:

@@ -1,8 +1,14 @@
 import json
 from pathlib import Path
 
-from openai import OpenAIError
 from rapidfuzz import fuzz, process
+
+from fantasy_copilot.proveedores import (
+    ERRORES_API,
+    herramientas_anthropic,
+    pedir_anthropic,
+    texto_anthropic,
+)
 
 MEDIDAS = (
     fuzz.WRatio,
@@ -16,6 +22,10 @@ PARECIDO_MINIMO = 30
 MAXIMO_TOKENS_RESPUESTA = 500
 TEMPERATURA = 0
 MAXIMO_LLAMADAS_A_HERRAMIENTAS = 3
+INTENTOS = 3
+FIN_DE_HERRAMIENTAS = (
+    "Ya no puedes usar herramientas. Con lo que has averiguado, devuelve la respuesta final."
+)
 PARECIDO_MINIMO_NOMBRE = 90
 PARECIDO_MINIMO_EQUIPO = 60
 
@@ -106,6 +116,12 @@ class ErrorDecisionesGuardadas(Exception):
     pass
 
 
+class _ResolucionFallida(Exception):
+    def __init__(self, motivo: str) -> None:
+        super().__init__(motivo)
+        self.motivo = motivo
+
+
 def normalizar_insights(
     insights: list[dict],
     jugadores: list[dict],
@@ -115,6 +131,7 @@ def normalizar_insights(
     datos_dir: Path,
     modelo: str,
     cliente,
+    proveedor: str = "openai",
 ) -> dict:
     directorio = Path(datos_dir) / str(temporada) / f"j{jornada:02d}"
     fichero_normalizados = directorio / "insights_normalizados.json"
@@ -166,9 +183,11 @@ def normalizar_insights(
     for nombre in pendientes:
         cita = citas[nombre]
         try:
-            jugador_id = resolver_nombre(nombre, cita, jugadores, modelo=modelo, cliente=cliente)
-        except (OpenAIError, ValueError, TypeError, KeyError):
-            eliminados[nombre] = {"nombre": nombre, "quote": cita, "motivo": "error_api"}
+            jugador_id = _resolver_con_reintentos(
+                nombre, cita, jugadores, modelo=modelo, cliente=cliente, proveedor=proveedor
+            )
+        except _ResolucionFallida as fallo:
+            eliminados[nombre] = {"nombre": nombre, "quote": cita, "motivo": fallo.motivo}
         else:
             if jugador_id in por_id:
                 resueltos[nombre] = por_id[jugador_id]
@@ -220,15 +239,35 @@ def _candidatos(nombre: str, jugadores: list[dict]) -> list[dict]:
     return list(candidatos.values())
 
 
-def resolver_nombre(nombre: str, cita: str, jugadores: list[dict], *, modelo: str, cliente):
+def _resolver_con_reintentos(nombre, cita, jugadores, *, modelo, cliente, proveedor):
+    # Con OpenAI se conserva el comportamiento anterior: un solo intento y siempre error_api.
+    con_anthropic = proveedor == "anthropic"
+    for _ in range(INTENTOS if con_anthropic else 1):
+        try:
+            return resolver_nombre(
+                nombre, cita, jugadores, modelo=modelo, cliente=cliente, proveedor=proveedor
+            )
+        except ERRORES_API:
+            motivo = "error_api"
+        except (ValueError, TypeError, KeyError):
+            motivo = "respuesta_no_valida" if con_anthropic else "error_api"
+    raise _ResolucionFallida(motivo)
+
+
+def resolver_nombre(
+    nombre: str, cita: str, jugadores: list[dict], *, modelo: str, cliente, proveedor="openai"
+):
     peticion = {
         "nombre_transcrito": nombre,
         "cita": cita or "No disponible",
         "candidatos": _candidatos(nombre, jugadores),
     }
+    contenido = json.dumps(peticion, ensure_ascii=False, indent=2)
+    if proveedor == "anthropic":
+        return _resolver_anthropic(contenido, jugadores, modelo=modelo, cliente=cliente)
     mensajes = [
         {"role": "system", "content": INSTRUCCIONES},
-        {"role": "user", "content": json.dumps(peticion, ensure_ascii=False, indent=2)},
+        {"role": "user", "content": contenido},
     ]
     opciones = {
         "model": modelo,
@@ -273,15 +312,46 @@ def resolver_nombre(nombre: str, cita: str, jugadores: list[dict], *, modelo: st
                 resultado = "No ejecutada: se ha alcanzado el máximo de llamadas a herramientas."
             mensajes.append({"role": "tool", "tool_call_id": llamada.id, "content": resultado})
 
-    mensajes.append(
-        {
-            "role": "user",
-            "content": "Ya no puedes usar herramientas. Con lo que has averiguado, devuelve "
-            "la respuesta final.",
-        }
-    )
+    mensajes.append({"role": "user", "content": FIN_DE_HERRAMIENTAS})
     respuesta = cliente.chat.completions.create(messages=mensajes, **opciones)
     return json.loads(respuesta.choices[0].message.content)["jugador_id"]
+
+
+def _resolver_anthropic(contenido: str, jugadores: list[dict], *, modelo: str, cliente):
+    mensajes = [{"role": "user", "content": contenido}]
+    opciones = {
+        "modelo": modelo,
+        "system": INSTRUCCIONES,
+        "esquema": ESQUEMA_JUGADOR,
+        "tools": herramientas_anthropic(HERRAMIENTAS),
+    }
+
+    ejecutadas = 0
+    while ejecutadas < MAXIMO_LLAMADAS_A_HERRAMIENTAS:
+        respuesta = pedir_anthropic(cliente, messages=mensajes, **opciones)
+        llamadas = [bloque for bloque in respuesta.content if bloque.type == "tool_use"]
+        if not llamadas:
+            return json.loads(texto_anthropic(respuesta))["jugador_id"]
+        mensajes.append({"role": "assistant", "content": respuesta.content})
+        resultados = []
+        for llamada in llamadas:
+            if ejecutadas < MAXIMO_LLAMADAS_A_HERRAMIENTAS:
+                ejecutadas += 1
+                resultado = _ejecutar_herramienta(
+                    llamada.name, json.dumps(llamada.input, ensure_ascii=False), jugadores
+                )
+            else:
+                resultado = "No ejecutada: se ha alcanzado el máximo de llamadas a herramientas."
+            resultados.append(
+                {"type": "tool_result", "tool_use_id": llamada.id, "content": resultado}
+            )
+        mensajes.append({"role": "user", "content": resultados})
+
+    mensajes[-1]["content"].append({"type": "text", "text": FIN_DE_HERRAMIENTAS})
+    respuesta = pedir_anthropic(
+        cliente, messages=mensajes, tool_choice={"type": "none"}, **opciones
+    )
+    return json.loads(texto_anthropic(respuesta))["jugador_id"]
 
 
 def _ejecutar_herramienta(nombre: str, argumentos: str, jugadores: list[dict]) -> str:

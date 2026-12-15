@@ -1,7 +1,7 @@
 import json
 import time
 
-from openai import OpenAIError
+from fantasy_copilot.proveedores import ERRORES_API, pedir
 
 UMBRAL_CONFIANZA = 0.4
 TOP_K = 10
@@ -101,6 +101,7 @@ def recomendar_once(
     indice,
     modelo: str,
     cliente,
+    proveedor: str = "openai",
     esperar=time.sleep,
 ) -> dict:
     resumenes = []
@@ -131,6 +132,7 @@ def recomendar_once(
                     TEMPERATURA_RESUMEN,
                     modelo=modelo,
                     cliente=cliente,
+                    proveedor=proveedor,
                     esperar=esperar,
                 )
             )
@@ -152,6 +154,7 @@ def recomendar_once(
             TEMPERATURA_RECOMENDACION,
             modelo=modelo,
             cliente=cliente,
+            proveedor=proveedor,
             esperar=esperar,
         )
     except _PeticionFallida as error:
@@ -214,22 +217,23 @@ def _pedir(
     *,
     modelo: str,
     cliente,
+    proveedor: str,
     esperar,
 ) -> dict:
     for intento in range(1, INTENTOS + 1):
         try:
-            respuesta = cliente.chat.completions.create(
-                model=modelo,
-                messages=[
-                    {"role": "system", "content": instrucciones},
-                    {"role": "user", "content": contenido},
-                ],
-                response_format=esquema,
-                max_completion_tokens=maximo_tokens,
-                temperature=temperatura,
+            texto, _ = pedir(
+                cliente,
+                proveedor,
+                modelo=modelo,
+                instrucciones=instrucciones,
+                contenido=contenido,
+                esquema=esquema,
+                maximo_tokens=maximo_tokens,
+                temperatura=temperatura,
             )
-            return json.loads(respuesta.choices[0].message.content)
-        except OpenAIError:
+            return json.loads(texto)
+        except ERRORES_API:
             motivo = "error_api"
         except (ValueError, TypeError, KeyError, IndexError):
             motivo = "respuesta_no_valida"
