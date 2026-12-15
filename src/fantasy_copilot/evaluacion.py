@@ -14,7 +14,7 @@ from fantasy_copilot.insights import ACCIONES, CRITERIOS, extraer_insights
 from fantasy_copilot.normalizacion import resolver_nombre
 from fantasy_copilot.plantilla import POSICIONES, ErrorPlantilla, clave_nombre
 from fantasy_copilot.proveedores import ERRORES_API, describir_error
-from fantasy_copilot.puntos import ErrorPuntos
+from fantasy_copilot.puntos import ErrorPuntos, leer_puntos
 from fantasy_copilot.textos import CAMPOS_VIDEO
 
 # RAGAS manda telemetría a sus servidores salvo que se desactive, y lo decide una vez por proceso.
@@ -208,7 +208,7 @@ def evaluar_once(
     *,
     jornada: int,
     temporada: int,
-    datos_dir: Path,
+    bd_url: str,
     indice,
     modelo: str,
     cliente,
@@ -221,7 +221,7 @@ def evaluar_once(
             "La plantilla no permite ninguna formación válida "
             "(1 portero, 4 defensas, 3 o 4 centrocampistas y 2 o 3 delanteros)"
         )
-    puntos = _leer_puntos(Path(datos_dir), jornada, temporada)
+    puntos = _leer_puntos(bd_url, jornada, temporada)
     if puntos is None:
         raise ErrorPuntos(
             f"No hay puntos guardados de la jornada {jornada} de la temporada {temporada}"
@@ -254,7 +254,7 @@ def evaluar_once(
     anteriores = [
         previos
         for previa in range(1, jornada)
-        if (previos := _leer_puntos(Path(datos_dir), previa, temporada)) is not None
+        if (previos := _leer_puntos(bd_url, previa, temporada)) is not None
     ]
     eleccion_simple = None
     if anteriores:
@@ -300,12 +300,11 @@ def _mejor_once(plantilla: list[dict], valor: dict[str, float]) -> dict:
     return {"formacion": "-".join(map(str, formacion)), "jugadores": jugadores}
 
 
-def _leer_puntos(datos_dir: Path, jornada: int, temporada: int) -> dict[str, int] | None:
-    fichero = datos_dir / str(temporada) / f"j{jornada:02d}" / "puntos.json"
-    if not fichero.exists():
+def _leer_puntos(bd_url: str, jornada: int, temporada: int) -> dict[str, int] | None:
+    guardados = leer_puntos(bd_url, jornada, temporada)
+    if guardados is None:
         return None
-    contenido = json.loads(fichero.read_text(encoding="utf-8"))
-    return {fila["jugador_id"]: fila["puntos"] for fila in contenido["puntos"]}
+    return {fila["jugador_id"]: fila["puntos"] for fila in guardados["puntos"]}
 
 
 def crear_juez(modelo: str, cliente_asincrono, proveedor: str = "openai"):

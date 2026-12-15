@@ -1,4 +1,5 @@
 import json
+import os
 import re
 from collections import Counter
 from dataclasses import dataclass, replace
@@ -13,10 +14,12 @@ from ragas.metrics.collections.faithfulness.util import (
     NLIStatementOutput,
     StatementGeneratorOutput,
 )
+from sqlalchemy import create_engine, text
 
 from fantasy_copilot.comandos import Servicios, main
 from fantasy_copilot.evaluacion import ErrorConjunto, evaluar_extraccion
 
+URL_TESTS = os.environ.get("FANTASY_BD_TESTS_URL", "").strip()
 TEMPORADA = 2026
 AHORA = datetime(2026, 10, 21, 12, 0, tzinfo=ZoneInfo("Europe/Madrid"))
 FECHA = "2026-10-21"
@@ -194,17 +197,51 @@ PUNTOS = {
 CIFRAS_DEL_CASO = {2: (54, 69, 59), 3: (36, 38, 34)}
 
 
-def escribir_puntos(datos, jornada):
-    carpeta = datos / str(TEMPORADA) / f"j{jornada:02d}"
-    carpeta.mkdir(parents=True, exist_ok=True)
-    contenido = {
-        "puntos": [
-            {"jugador_id": ID[nombre], "nombre": nombre, "puntos": puntos}
-            for nombre, puntos in PUNTOS[jornada].items()
-        ],
-        "sin_asociar": [],
-    }
-    (carpeta / "puntos.json").write_text(json.dumps(contenido), encoding="utf-8")
+def guardar_puntos(jornadas):
+    """Deja en la base de tests la lista oficial y los puntos de las `jornadas`."""
+    motor = create_engine(URL_TESTS)
+    try:
+        with motor.begin() as conexion:
+            for identificador, nombre, posicion, _ in OFICIALES:
+                conexion.execute(
+                    text(
+                        "INSERT INTO jugador (temporada, id, nombre, posicion, equipo, equipos)"
+                        " VALUES (:temporada, :id, :nombre, :posicion, 'FC Barcelona',"
+                        " CAST(:equipos AS jsonb)) ON CONFLICT DO NOTHING"
+                    ),
+                    {
+                        "temporada": TEMPORADA,
+                        "id": identificador,
+                        "nombre": nombre,
+                        "posicion": posicion,
+                        "equipos": json.dumps(["FC Barcelona"]),
+                    },
+                )
+            for jornada in jornadas:
+                for nombre, puntos in PUNTOS[jornada].items():
+                    conexion.execute(
+                        text(
+                            "INSERT INTO puntos (temporada, jornada, jugador_id, nombre, puntos)"
+                            " VALUES (:temporada, :jornada, :jugador_id, :nombre, :puntos)"
+                        ),
+                        {
+                            "temporada": TEMPORADA,
+                            "jornada": jornada,
+                            "jugador_id": ID[nombre],
+                            "nombre": nombre,
+                            "puntos": puntos,
+                        },
+                    )
+    finally:
+        motor.dispose()
+
+
+def filas_de_puntos(motor, jornada):
+    with motor.connect() as conexion:
+        return conexion.execute(
+            text("SELECT count(*) FROM puntos WHERE temporada = :temporada AND jornada = :jornada"),
+            {"temporada": TEMPORADA, "jornada": jornada},
+        ).scalar_one()
 
 
 # --- Insights normalizados de una jornada ingerida ----------------------------------------------
@@ -335,8 +372,9 @@ def escribir_conjunto(datos, nombre, contenido):
     return fichero
 
 
-def preparar(datos, sin=(), casos=(2,), ingeridas=None):
-    """Los tres conjuntos (salvo los de `sin`), las jornadas ingeridas y sus puntos guardados."""
+def preparar(datos, sin=(), casos=(2,), ingeridas=None, sin_puntos=()):
+    """Los tres conjuntos (salvo los de `sin`), las jornadas ingeridas y los puntos guardados de
+    todas las jornadas salvo las de `sin_puntos`."""
     if "nombres" not in sin:
         escribir_conjunto(
             datos,
@@ -367,8 +405,7 @@ def preparar(datos, sin=(), casos=(2,), ingeridas=None):
         )
     for jornada in casos if ingeridas is None else ingeridas:
         escribir_normalizados(datos, jornada)
-    for jornada in PUNTOS:
-        escribir_puntos(datos, jornada)
+    guardar_puntos([jornada for jornada in PUNTOS if jornada not in sin_puntos])
 
 
 # --- OpenAI -------------------------------------------------------------------------------------
@@ -854,9 +891,7 @@ def test_cada_caso_de_recomendacion_se_recomienda_una_sola_vez(capsys, datos):
 def test_se_descargan_los_puntos_que_faltan_de_la_jornada_y_las_anteriores_y_no_los_guardados(
     capsys, datos
 ):
-    preparar(datos, casos=(3,))
-    for jornada in (2, 3):
-        (datos / str(TEMPORADA) / f"j{jornada:02d}" / "puntos.json").unlink()
+    preparar(datos, casos=(3,), sin_puntos=(2, 3))
     web = WebFalsa({url_puntos(2): pagina_puntos(2), url_puntos(3): pagina_puntos(3)})
 
     evaluar(capsys, con=servicios(futbolfantasy=web))
@@ -962,8 +997,7 @@ def test_un_conjunto_de_nombres_o_recomendacion_danado_no_hace_ninguna_peticion_
 
 
 def preparar_jornada_3_provisional(datos):
-    preparar(datos, casos=(2, 3))
-    (datos / str(TEMPORADA) / "j03" / "puntos.json").unlink()
+    preparar(datos, casos=(2, 3), sin_puntos=(3,))
     provisional = pagina_puntos(3).replace(
         "Lunes, 12 de octubre del 2026", "Martes, 20 de octubre del 2026"
     )
@@ -1024,12 +1058,12 @@ def test_un_caso_con_puntos_provisionales_no_pide_la_recomendacion_del_once(caps
     assert cliente.onces == 1
 
 
-def test_los_puntos_provisionales_de_la_jornada_no_se_guardan(capsys, datos):
+def test_los_puntos_provisionales_de_la_jornada_no_se_guardan(capsys, datos, base):
     web = preparar_jornada_3_provisional(datos)
 
     evaluar(capsys, con=servicios(futbolfantasy=web))
 
-    assert not (datos / str(TEMPORADA) / "j03" / "puntos.json").exists()
+    assert filas_de_puntos(base, 3) == 0
 
 
 # --- Proveedor de los modelos de texto ----------------------------------------------------------
