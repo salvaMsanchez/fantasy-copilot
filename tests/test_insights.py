@@ -1,10 +1,12 @@
 import json
+import os
 import re
 from types import SimpleNamespace
 
 import anthropic_falso as falso
 import openai
 import pytest
+from sqlalchemy import create_engine, text
 
 from fantasy_copilot.configuracion import cargar_configuracion
 from fantasy_copilot.insights import extraer_insights
@@ -46,6 +48,12 @@ TEXTO_LARGO = " ".join(PALABRAS)
 TEXTO_ENTERO = (PALABRAS[0], PALABRAS[-1])
 PRIMERA_MITAD = PALABRAS[0]
 SEGUNDA_MITAD = PALABRAS[-1]
+
+
+@pytest.fixture(autouse=True)
+def bd(base_migrada):
+    """La extracción guarda en la base de tests, migrada y vacía al empezar cada test."""
+    return base_migrada
 
 
 def texto(marca, chunk=None, video_id=VIDEO_ID, jornada=12, contenido=None):
@@ -138,12 +146,38 @@ class OpenAIFalso:
         return respuesta
 
 
-def extraer(textos, datos_dir, cliente, jornada=12, modelo="modelo-de-prueba"):
+def registrar_videos(textos):
+    """Deja en la base el vídeo de cada texto, como hace la ingesta antes de extraer."""
+    motor = create_engine(os.environ["FANTASY_BD_URL"])
+    try:
+        with motor.begin() as conexion:
+            for t in textos:
+                conexion.execute(
+                    text(
+                        "INSERT INTO jornada (temporada, numero) VALUES (:temporada, :jornada)"
+                        " ON CONFLICT DO NOTHING"
+                    ),
+                    t,
+                )
+                conexion.execute(
+                    text(
+                        "INSERT INTO video (video_id, canal, titulo, fecha, url, temporada,"
+                        " jornada) VALUES (:video_id, :canal, :titulo, CAST(:fecha AS date),"
+                        " :url, :temporada, :jornada) ON CONFLICT DO NOTHING"
+                    ),
+                    t,
+                )
+    finally:
+        motor.dispose()
+
+
+def extraer(textos, cliente, jornada=12, modelo="modelo-de-prueba"):
+    registrar_videos(textos)
     return extraer_insights(
         textos,
         jornada=jornada,
         temporada=2026,
-        datos_dir=datos_dir,
+        bd_url=os.environ["FANTASY_BD_URL"],
         modelo=modelo,
         cliente=cliente,
         esperar=lambda segundos: None,
@@ -158,20 +192,15 @@ def palabras_enteras_en(enviado):
     return [palabra for palabra in PALABRAS if re.search(rf"\b{palabra}\b", enviado)]
 
 
-def fichero(datos_dir, jornada=12):
-    return datos_dir / "2026" / f"j{jornada:02d}" / "insights.json"
+def consultar(bd, sql):
+    with bd.connect() as conexion:
+        return [dict(fila) for fila in conexion.execute(text(sql)).mappings()]
 
 
-def guardar(datos_dir, contenido, jornada=12):
-    destino = fichero(datos_dir, jornada)
-    destino.parent.mkdir(parents=True)
-    destino.write_text(json.dumps(contenido, ensure_ascii=False), encoding="utf-8")
-
-
-def test_cada_insight_de_la_respuesta_se_devuelve_con_sus_campos_y_la_fuente_del_texto(tmp_path):
+def test_cada_insight_de_la_respuesta_se_devuelve_con_sus_campos_y_la_fuente_del_texto():
     openai_falso = OpenAIFalso([("TEXTO_A", completa(INSIGHT_RAFINA, INSIGHT_LAMINE))])
 
-    resultado = extraer([texto("TEXTO_A", chunk=1)], tmp_path, openai_falso)
+    resultado = extraer([texto("TEXTO_A", chunk=1)], openai_falso)
 
     assert resultado["insights"] == [
         {**INSIGHT_RAFINA, "fuente": fuente(chunk=1)},
@@ -179,10 +208,10 @@ def test_cada_insight_de_la_respuesta_se_devuelve_con_sus_campos_y_la_fuente_del
     ]
 
 
-def test_una_respuesta_con_lista_vacia_deja_el_texto_procesado_y_sin_insights(tmp_path):
+def test_una_respuesta_con_lista_vacia_deja_el_texto_procesado_y_sin_insights():
     openai_falso = OpenAIFalso([("TEXTO_A", completa())])
 
-    resultado = extraer([texto("TEXTO_A")], tmp_path, openai_falso)
+    resultado = extraer([texto("TEXTO_A")], openai_falso)
 
     assert resultado == {
         "insights": [],
@@ -191,10 +220,10 @@ def test_una_respuesta_con_lista_vacia_deja_el_texto_procesado_y_sin_insights(tm
     }
 
 
-def test_un_texto_que_da_lista_vacia_se_consulta_una_sola_vez(tmp_path):
+def test_un_texto_que_da_lista_vacia_se_consulta_una_sola_vez():
     openai_falso = OpenAIFalso([("TEXTO_A", completa())])
 
-    extraer([texto("TEXTO_A")], tmp_path, openai_falso)
+    extraer([texto("TEXTO_A")], openai_falso)
 
     assert len(openai_falso.peticiones) == 1
 
@@ -204,22 +233,20 @@ def test_un_texto_que_da_lista_vacia_se_consulta_una_sola_vez(tmp_path):
     [{"accion": "fichar"}, {"confianza": 1.4}, {"confianza": -0.1}],
     ids=["accion_fichar", "confianza_mayor_que_uno", "confianza_negativa"],
 )
-def test_un_insight_no_valido_se_descarta_y_los_demas_de_la_respuesta_se_conservan(
-    tmp_path, cambio
-):
+def test_un_insight_no_valido_se_descarta_y_los_demas_de_la_respuesta_se_conservan(cambio):
     respuesta = completa(INSIGHT_RAFINA, insight("Pedri", **cambio), INSIGHT_LAMINE)
     openai_falso = OpenAIFalso([("TEXTO_A", respuesta)])
 
-    resultado = extraer([texto("TEXTO_A")], tmp_path, openai_falso)
+    resultado = extraer([texto("TEXTO_A")], openai_falso)
 
     assert jugadores(resultado) == ["Rafiña", "la mine"]
 
 
-def test_las_confianzas_cero_y_uno_son_validas(tmp_path):
+def test_las_confianzas_cero_y_uno_son_validas():
     respuesta = completa(insight("Pedri", confianza=0), insight("Gavi", confianza=1))
     openai_falso = OpenAIFalso([("TEXTO_A", respuesta)])
 
-    resultado = extraer([texto("TEXTO_A")], tmp_path, openai_falso)
+    resultado = extraer([texto("TEXTO_A")], openai_falso)
 
     assert jugadores(resultado) == ["Gavi", "Pedri"]
 
@@ -231,7 +258,6 @@ def test_las_peticiones_usan_el_modelo_de_extraccion_de_la_configuracion(tmp_pat
 
     extraer(
         [texto("TEXTO_A")],
-        tmp_path,
         openai_falso,
         modelo=cargar_configuracion().modelo_extraccion,
     )
@@ -239,9 +265,7 @@ def test_las_peticiones_usan_el_modelo_de_extraccion_de_la_configuracion(tmp_pat
     assert [peticion["modelo"] for peticion in openai_falso.peticiones] == ["modelo-x"]
 
 
-def test_de_una_respuesta_cortada_no_se_usa_el_contenido_y_se_devuelven_los_insights_de_las_mitades(
-    tmp_path,
-):
+def test_de_una_respuesta_cortada_no_se_usa_el_contenido_y_se_devuelven_los_insights_de_las_mitades():  # noqa: E501
     contenido_cortado = json.dumps({"insights": [insight("Fantasma")]})
     openai_falso = OpenAIFalso(
         [
@@ -251,12 +275,12 @@ def test_de_una_respuesta_cortada_no_se_usa_el_contenido_y_se_devuelven_los_insi
         ]
     )
 
-    resultado = extraer([texto("TEXTO_A", contenido=TEXTO_LARGO)], tmp_path, openai_falso)
+    resultado = extraer([texto("TEXTO_A", contenido=TEXTO_LARGO)], openai_falso)
 
     assert jugadores(resultado) == ["Rafiña", "la mine"]
 
 
-def test_las_dos_mitades_de_un_texto_cortado_lo_reparten_sin_partir_ni_perder_palabras(tmp_path):
+def test_las_dos_mitades_de_un_texto_cortado_lo_reparten_sin_partir_ni_perder_palabras():
     openai_falso = OpenAIFalso(
         [
             (TEXTO_ENTERO, cortada()),
@@ -265,7 +289,7 @@ def test_las_dos_mitades_de_un_texto_cortado_lo_reparten_sin_partir_ni_perder_pa
         ]
     )
 
-    extraer([texto("TEXTO_A", contenido=TEXTO_LARGO)], tmp_path, openai_falso)
+    extraer([texto("TEXTO_A", contenido=TEXTO_LARGO)], openai_falso)
 
     _, una, otra = (palabras_enteras_en(p["enviado"]) for p in openai_falso.peticiones)
     assert sorted(set(una) | set(otra)) == PALABRAS
@@ -273,9 +297,7 @@ def test_las_dos_mitades_de_un_texto_cortado_lo_reparten_sin_partir_ni_perder_pa
     assert 80 <= len(otra) <= 120
 
 
-def test_si_una_mitad_vuelve_a_llegar_cortada_el_texto_queda_fallido_y_no_aporta_insights(
-    tmp_path,
-):
+def test_si_una_mitad_vuelve_a_llegar_cortada_el_texto_queda_fallido_y_no_aporta_insights():
     openai_falso = OpenAIFalso(
         [
             (TEXTO_ENTERO, cortada()),
@@ -284,7 +306,7 @@ def test_si_una_mitad_vuelve_a_llegar_cortada_el_texto_queda_fallido_y_no_aporta
         ]
     )
 
-    resultado = extraer([texto("TEXTO_A", contenido=TEXTO_LARGO)], tmp_path, openai_falso)
+    resultado = extraer([texto("TEXTO_A", contenido=TEXTO_LARGO)], openai_falso)
 
     assert resultado == {
         "insights": [],
@@ -293,20 +315,18 @@ def test_si_una_mitad_vuelve_a_llegar_cortada_el_texto_queda_fallido_y_no_aporta
     }
 
 
-def test_si_la_peticion_falla_dos_veces_y_acierta_a_la_tercera_se_devuelven_sus_insights(tmp_path):
+def test_si_la_peticion_falla_dos_veces_y_acierta_a_la_tercera_se_devuelven_sus_insights():
     openai_falso = OpenAIFalso([("TEXTO_A", [error_api(), error_api(), completa(INSIGHT_RAFINA)])])
 
-    resultado = extraer([texto("TEXTO_A")], tmp_path, openai_falso)
+    resultado = extraer([texto("TEXTO_A")], openai_falso)
 
     assert jugadores(resultado) == ["Rafiña"]
 
 
-def test_si_falla_el_tercer_intento_el_texto_queda_fallido_por_error_de_api_sin_mas_peticiones(
-    tmp_path,
-):
+def test_si_falla_el_tercer_intento_el_texto_queda_fallido_por_error_de_api_sin_mas_peticiones():
     openai_falso = OpenAIFalso([("TEXTO_A", error_api())])
 
-    resultado = extraer([texto("TEXTO_A")], tmp_path, openai_falso)
+    resultado = extraer([texto("TEXTO_A")], openai_falso)
 
     assert resultado["fallidos"] == [{"video_id": VIDEO_ID, "chunk": None, "motivo": "error_api"}]
     assert len(openai_falso.peticiones) == 3
@@ -316,11 +336,11 @@ def test_si_falla_el_tercer_intento_el_texto_queda_fallido_por_error_de_api_sin_
     "no_valida", [rechazada, a_medias], ids=["contenido_nulo", "json_a_medias"]
 )
 def test_si_el_contenido_no_es_el_json_esperado_en_los_tres_intentos_el_texto_queda_fallido(
-    tmp_path, no_valida
+    no_valida,
 ):
     openai_falso = OpenAIFalso([("TEXTO_A", no_valida())])
 
-    resultado = extraer([texto("TEXTO_A")], tmp_path, openai_falso)
+    resultado = extraer([texto("TEXTO_A")], openai_falso)
 
     assert resultado == {
         "insights": [],
@@ -339,178 +359,23 @@ def test_si_el_contenido_no_es_el_json_esperado_en_los_tres_intentos_el_texto_qu
     ids=["tercero_no_valido", "tercero_con_error"],
 )
 def test_los_errores_y_las_respuestas_no_validas_suman_intentos_y_el_motivo_es_el_del_tercero(
-    tmp_path, intentos, motivo
+    intentos, motivo
 ):
     respuestas = [*(intento() for intento in intentos), completa(INSIGHT_RAFINA)]
     openai_falso = OpenAIFalso([("TEXTO_A", respuestas)])
 
-    resultado = extraer([texto("TEXTO_A")], tmp_path, openai_falso)
+    resultado = extraer([texto("TEXTO_A")], openai_falso)
 
     assert resultado["fallidos"] == [{"video_id": VIDEO_ID, "chunk": None, "motivo": motivo}]
     assert len(openai_falso.peticiones) == 3
 
 
-def test_un_texto_fallido_no_impide_procesar_los_siguientes(tmp_path):
+def test_un_texto_fallido_no_impide_procesar_los_siguientes():
     openai_falso = OpenAIFalso([("TEXTO_A", error_api()), ("TEXTO_B", completa(INSIGHT_RAFINA))])
 
-    resultado = extraer(
-        [texto("TEXTO_A", chunk=1), texto("TEXTO_B", chunk=2)], tmp_path, openai_falso
-    )
+    resultado = extraer([texto("TEXTO_A", chunk=1), texto("TEXTO_B", chunk=2)], openai_falso)
 
     assert resultado["insights"] == [{**INSIGHT_RAFINA, "fuente": fuente(chunk=2)}]
-
-
-def test_el_resultado_se_guarda_en_el_fichero_de_la_jornada_con_su_formato(tmp_path):
-    openai_falso = OpenAIFalso([("TEXTO_A", completa(INSIGHT_RAFINA)), ("TEXTO_B", error_api())])
-    textos = [texto("TEXTO_A", chunk=1, jornada=3), texto("TEXTO_B", chunk=2, jornada=3)]
-
-    extraer(textos, tmp_path / "datos", openai_falso, jornada=3)
-
-    ruta = tmp_path / "datos" / "2026" / "j03" / "insights.json"
-    assert json.loads(ruta.read_text(encoding="utf-8")) == {
-        "insights": [{**INSIGHT_RAFINA, "fuente": fuente(chunk=1, jornada=3)}],
-        "procesados": [{"video_id": VIDEO_ID, "chunk": 1}],
-        "fallidos": [{"video_id": VIDEO_ID, "chunk": 2, "motivo": "error_api"}],
-    }
-
-
-def test_en_una_segunda_ejecucion_solo_se_envia_al_modelo_lo_que_no_estaba_procesado(tmp_path):
-    guardar(
-        tmp_path,
-        {
-            "insights": [{**INSIGHT_RAFINA, "fuente": fuente(chunk=1)}],
-            "procesados": [
-                {"video_id": VIDEO_ID, "chunk": 1},
-                {"video_id": "otro_video1", "chunk": None},
-            ],
-            "fallidos": [],
-        },
-    )
-    openai_falso = OpenAIFalso(
-        [
-            ("TEXTO_A", completa(insight("Repetido"))),
-            ("TEXTO_VACIO", completa(insight("Repetido"))),
-            ("TEXTO_B", completa()),
-        ]
-    )
-    textos = [
-        texto("TEXTO_A", chunk=1),
-        texto("TEXTO_B", chunk=2),
-        texto("TEXTO_VACIO", video_id="otro_video1"),
-    ]
-
-    extraer(textos, tmp_path, openai_falso)
-
-    [peticion] = openai_falso.peticiones
-    assert "TEXTO_B" in peticion["enviado"]
-
-
-def test_una_segunda_ejecucion_conserva_los_insights_ya_guardados(tmp_path):
-    guardado = {
-        "insights": [{**INSIGHT_RAFINA, "fuente": fuente(chunk=1)}],
-        "procesados": [{"video_id": VIDEO_ID, "chunk": 1}],
-        "fallidos": [],
-    }
-    guardar(tmp_path, guardado)
-    openai_falso = OpenAIFalso([("TEXTO_B", completa(INSIGHT_LAMINE))])
-
-    resultado = extraer(
-        [texto("TEXTO_A", chunk=1), texto("TEXTO_B", chunk=2)], tmp_path, openai_falso
-    )
-
-    assert resultado["insights"] == [
-        {**INSIGHT_RAFINA, "fuente": fuente(chunk=1)},
-        {**INSIGHT_LAMINE, "fuente": fuente(chunk=2)},
-    ]
-
-
-def test_un_texto_fallido_se_vuelve_a_intentar_y_si_acierta_deja_de_estar_fallido(tmp_path):
-    guardar(
-        tmp_path,
-        {
-            "insights": [],
-            "procesados": [],
-            "fallidos": [{"video_id": VIDEO_ID, "chunk": 2, "motivo": "error_api"}],
-        },
-    )
-    openai_falso = OpenAIFalso([("TEXTO_B", completa(INSIGHT_LAMINE))])
-
-    resultado = extraer([texto("TEXTO_B", chunk=2)], tmp_path, openai_falso)
-
-    assert resultado == {
-        "insights": [{**INSIGHT_LAMINE, "fuente": fuente(chunk=2)}],
-        "procesados": [{"video_id": VIDEO_ID, "chunk": 2}],
-        "fallidos": [],
-    }
-
-
-NO_ES_JSON = '{"insights": ['
-SIN_PROCESADOS_NI_FALLIDOS = '{"insights": []}'
-LISTA_SUELTA = "[]"
-
-DANADOS = pytest.mark.parametrize(
-    "contenido",
-    [NO_ES_JSON, SIN_PROCESADOS_NI_FALLIDOS, LISTA_SUELTA],
-    ids=["no_es_json", "sin_procesados_ni_fallidos", "lista_suelta"],
-)
-
-
-def guardar_crudo(datos_dir, contenido, jornada=12):
-    destino = fichero(datos_dir, jornada)
-    destino.parent.mkdir(parents=True)
-    destino.write_text(contenido, encoding="utf-8")
-    return destino
-
-
-def test_un_fichero_guardado_que_no_es_json_detiene_la_extraccion_con_un_error_que_dice_su_ruta(
-    tmp_path,
-):
-    ruta = guardar_crudo(tmp_path, NO_ES_JSON)
-    openai_falso = OpenAIFalso([("TEXTO_A", completa())])
-
-    with pytest.raises(Exception) as error:
-        extraer([texto("TEXTO_A")], tmp_path, openai_falso)
-
-    assert str(ruta) in str(error.value)
-
-
-@pytest.mark.parametrize(
-    "contenido",
-    [SIN_PROCESADOS_NI_FALLIDOS, LISTA_SUELTA],
-    ids=["sin_procesados_ni_fallidos", "lista_suelta"],
-)
-def test_un_fichero_guardado_sin_el_formato_detiene_la_extraccion_con_un_error_que_dice_su_ruta(
-    tmp_path, contenido
-):
-    ruta = guardar_crudo(tmp_path, contenido)
-    openai_falso = OpenAIFalso([("TEXTO_A", completa())])
-
-    with pytest.raises(Exception) as error:
-        extraer([texto("TEXTO_A")], tmp_path, openai_falso)
-
-    assert str(ruta) in str(error.value)
-
-
-@DANADOS
-def test_con_un_fichero_guardado_danado_no_se_hace_ninguna_peticion_al_modelo(tmp_path, contenido):
-    guardar_crudo(tmp_path, contenido)
-    openai_falso = OpenAIFalso([("TEXTO_A", completa(INSIGHT_RAFINA))])
-
-    with pytest.raises(Exception):  # noqa: B017
-        extraer([texto("TEXTO_A")], tmp_path, openai_falso)
-
-    assert openai_falso.peticiones == []
-
-
-@DANADOS
-def test_un_fichero_guardado_danado_queda_exactamente_igual_que_estaba(tmp_path, contenido):
-    ruta = guardar_crudo(tmp_path, contenido)
-    openai_falso = OpenAIFalso([("TEXTO_A", completa(INSIGHT_RAFINA))])
-
-    with pytest.raises(Exception):  # noqa: B017
-        extraer([texto("TEXTO_A")], tmp_path, openai_falso)
-
-    assert ruta.read_bytes() == contenido.encode("utf-8")
 
 
 # --- Textos que dejan de formar parte de la entrada -----------------------------------------
@@ -531,11 +396,11 @@ TEXTO_A = texto_j8("TEXTO_A", VIDEO_A)
 TEXTO_B = texto_j8("TEXTO_B", VIDEO_B)
 
 
-def extraer_j8(textos, datos_dir, cliente):
-    return extraer(textos, datos_dir, cliente, jornada=J8)
+def extraer_j8(textos, cliente):
+    return extraer(textos, cliente, jornada=J8)
 
 
-def primera_extraccion_de_a_y_b(datos_dir):
+def primera_extraccion_de_a_y_b():
     """A da dos insights (Rafiña y la mine) y B uno (Pedri)."""
     openai_falso = OpenAIFalso(
         [
@@ -543,61 +408,253 @@ def primera_extraccion_de_a_y_b(datos_dir):
             ("TEXTO_B", completa(insight("Pedri"))),
         ]
     )
-    extraer_j8([TEXTO_A, TEXTO_B], datos_dir, openai_falso)
+    extraer_j8([TEXTO_A, TEXTO_B], openai_falso)
 
 
-def test_una_extraccion_sin_un_texto_ya_extraido_no_devuelve_sus_insights(tmp_path):
-    primera_extraccion_de_a_y_b(tmp_path)
+def test_una_extraccion_sin_un_texto_ya_extraido_no_devuelve_sus_insights():
+    primera_extraccion_de_a_y_b()
 
-    resultado = extraer_j8([TEXTO_A], tmp_path, OpenAIFalso([]))
+    resultado = extraer_j8([TEXTO_A], OpenAIFalso([]))
 
     assert jugadores(resultado) == ["Rafiña", "la mine"]
 
 
-def test_una_extraccion_sin_un_texto_ya_extraido_no_lo_da_como_procesado(tmp_path):
-    primera_extraccion_de_a_y_b(tmp_path)
+def test_una_extraccion_sin_un_texto_ya_extraido_no_lo_da_como_procesado():
+    primera_extraccion_de_a_y_b()
 
-    resultado = extraer_j8([TEXTO_A], tmp_path, OpenAIFalso([]))
+    resultado = extraer_j8([TEXTO_A], OpenAIFalso([]))
 
     assert resultado["procesados"] == [{"video_id": VIDEO_A, "chunk": None}]
 
 
-def test_un_texto_fallido_que_ya_no_esta_en_la_entrada_no_se_da_como_fallido_ni_se_reintenta(
-    tmp_path,
-):
+def test_un_texto_fallido_que_ya_no_esta_en_la_entrada_no_se_da_como_fallido_ni_se_reintenta():
     openai_falso = OpenAIFalso([("TEXTO_A", completa(INSIGHT_RAFINA)), ("TEXTO_C", error_api())])
-    extraer_j8([TEXTO_A, texto_j8("TEXTO_C", VIDEO_C)], tmp_path, openai_falso)
+    extraer_j8([TEXTO_A, texto_j8("TEXTO_C", VIDEO_C)], openai_falso)
 
-    resultado = extraer_j8([TEXTO_A], tmp_path, OpenAIFalso([]))
+    resultado = extraer_j8([TEXTO_A], OpenAIFalso([]))
 
     assert resultado["fallidos"] == []
 
 
-def test_un_texto_que_vuelve_a_la_entrada_recupera_sus_insights_sin_pedirlos_otra_vez(tmp_path):
-    primera_extraccion_de_a_y_b(tmp_path)
-    extraer_j8([TEXTO_A], tmp_path, OpenAIFalso([]))
+def test_un_texto_que_vuelve_a_la_entrada_recupera_sus_insights_sin_pedirlos_otra_vez():
+    primera_extraccion_de_a_y_b()
+    extraer_j8([TEXTO_A], OpenAIFalso([]))
 
-    resultado = extraer_j8([TEXTO_A, TEXTO_B], tmp_path, OpenAIFalso([]))
+    resultado = extraer_j8([TEXTO_A, TEXTO_B], OpenAIFalso([]))
 
     assert jugadores(resultado) == ["Pedri", "Rafiña", "la mine"]
 
 
-def test_con_un_texto_nuevo_se_pide_solo_ese_y_se_devuelven_los_insights_de_la_entrada(tmp_path):
-    primera_extraccion_de_a_y_b(tmp_path)
+def test_con_un_texto_nuevo_se_pide_solo_ese_y_se_devuelven_los_insights_de_la_entrada():
+    primera_extraccion_de_a_y_b()
     openai_falso = OpenAIFalso([("TEXTO_D", completa(insight("Gavi")))])
 
-    resultado = extraer_j8([TEXTO_A, texto_j8("TEXTO_D", VIDEO_D)], tmp_path, openai_falso)
+    resultado = extraer_j8([TEXTO_A, texto_j8("TEXTO_D", VIDEO_D)], openai_falso)
 
     assert jugadores(resultado) == ["Gavi", "Rafiña", "la mine"]
 
 
-def test_al_terminar_en_la_carpeta_de_la_jornada_solo_queda_insights_json(tmp_path):
-    openai_falso = OpenAIFalso([("TEXTO_A", completa(INSIGHT_RAFINA)), ("TEXTO_B", error_api())])
+# --- Insights y trozos en la base -----------------------------------------------------------
+# Los trozos 0 y 1 del vídeo `v1` de la jornada 8 de 2026 dan dos insights cada uno.
 
-    extraer([texto("TEXTO_A", chunk=1), texto("TEXTO_B", chunk=2)], tmp_path, openai_falso)
+V1 = "v1"
+INSIGHT_PEDRI = {
+    "jugador": "Pedri",
+    "accion": "alinear",
+    "confianza": 0.75,
+    "razon_corta": "Vuelve a ser titular",
+    "criterios": {
+        "forma_actual": None,
+        "dinamica_equipo": "El equipo gana en casa",
+        "calendario_rival": None,
+        "prediccion_puntos": "Más de ocho puntos",
+    },
+    "quote_original": "Pedri vuelve al once",
+}
+INSIGHT_GAVI = insight("Gavi", confianza=0.4, razon_corta="Viene de lesión")
 
-    carpeta = fichero(tmp_path).parent
-    assert [entrada.name for entrada in carpeta.iterdir()] == ["insights.json"]
+TROZO_0 = texto("TROZO_CERO", chunk=0, video_id=V1, jornada=J8)
+TROZO_1 = texto("TROZO_UNO", chunk=1, video_id=V1, jornada=J8)
+DEL_TROZO = {0: (INSIGHT_RAFINA, INSIGHT_LAMINE), 1: (INSIGHT_PEDRI, INSIGHT_GAVI)}
+EXTRAIDOS_DE_V1 = [
+    {**i, "fuente": fuente(chunk=chunk, video_id=V1, jornada=J8)}
+    for chunk in (0, 1)
+    for i in DEL_TROZO[chunk]
+]
+
+
+def extraer_v1(textos, cliente):
+    return extraer(textos, cliente, jornada=J8)
+
+
+def openai_de_los_dos_trozos():
+    return OpenAIFalso(
+        [("TROZO_CERO", completa(*DEL_TROZO[0])), ("TROZO_UNO", completa(*DEL_TROZO[1]))]
+    )
+
+
+def fila_de_insight(extraido, chunk):
+    return {
+        "video_id": V1,
+        "chunk": chunk,
+        "nombre_transcrito": extraido["jugador"],
+        "accion": extraido["accion"],
+        "confianza": extraido["confianza"],
+        "razon_corta": extraido["razon_corta"],
+        **extraido["criterios"],
+        "quote_original": extraido["quote_original"],
+        "jugador_id": None,
+    }
+
+
+def por_trozo_y_nombre(filas):
+    return sorted(filas, key=lambda fila: (fila["chunk"], fila["nombre_transcrito"]))
+
+
+def insights_en_la_base(bd):
+    return consultar(bd, "SELECT count(*) AS n FROM insight")[0]["n"]
+
+
+def nombres_en_la_base(bd):
+    return sorted(f["nombre_transcrito"] for f in consultar(bd, "SELECT * FROM insight"))
+
+
+def trozos_en_la_base(bd):
+    return consultar(bd, "SELECT video_id, chunk, estado, motivo FROM trozo ORDER BY chunk")
+
+
+def test_cada_insight_extraido_queda_en_la_base_con_su_video_trozo_y_campos_y_sin_jugador(bd):
+    extraer_v1([TROZO_0, TROZO_1], openai_de_los_dos_trozos())
+
+    guardados = consultar(
+        bd,
+        "SELECT video_id, chunk, nombre_transcrito, accion, confianza, razon_corta,"
+        " forma_actual, dinamica_equipo, calendario_rival, prediccion_puntos, quote_original,"
+        " jugador_id FROM insight",
+    )
+    esperados = [fila_de_insight(i, chunk) for chunk in (0, 1) for i in DEL_TROZO[chunk]]
+    assert por_trozo_y_nombre(guardados) == por_trozo_y_nombre(esperados)
+
+
+def test_los_trozos_extraidos_quedan_en_la_base_como_procesados(bd):
+    extraer_v1([TROZO_0, TROZO_1], openai_de_los_dos_trozos())
+
+    assert [(f["video_id"], f["chunk"], f["estado"]) for f in trozos_en_la_base(bd)] == [
+        (V1, 0, "procesado"),
+        (V1, 1, "procesado"),
+    ]
+
+
+def test_la_extraccion_guardada_en_la_base_devuelve_insights_procesados_y_fallidos_como_antes():
+    resultado = extraer_v1([TROZO_0, TROZO_1], openai_de_los_dos_trozos())
+
+    assert resultado == {
+        "insights": EXTRAIDOS_DE_V1,
+        "procesados": [{"video_id": V1, "chunk": 0}, {"video_id": V1, "chunk": 1}],
+        "fallidos": [],
+    }
+
+
+def test_repetir_la_extraccion_de_los_mismos_textos_no_hace_ninguna_peticion_a_openai():
+    extraer_v1([TROZO_0, TROZO_1], openai_de_los_dos_trozos())
+    sin_peticiones = OpenAIFalso([])
+
+    extraer_v1([TROZO_0, TROZO_1], sin_peticiones)
+
+    assert sin_peticiones.peticiones == []
+
+
+def test_repetir_la_extraccion_devuelve_los_mismos_insights_leidos_de_la_base():
+    extraer_v1([TROZO_0, TROZO_1], openai_de_los_dos_trozos())
+
+    resultado = extraer_v1([TROZO_0, TROZO_1], OpenAIFalso([]))
+
+    assert resultado["insights"] == EXTRAIDOS_DE_V1
+
+
+def test_repetir_la_extraccion_no_duplica_los_insights_de_la_base(bd):
+    extraer_v1([TROZO_0, TROZO_1], openai_de_los_dos_trozos())
+
+    extraer_v1([TROZO_0, TROZO_1], OpenAIFalso([]))
+
+    assert insights_en_la_base(bd) == 4
+
+
+def test_un_trozo_en_el_que_openai_falla_en_todos_los_intentos_queda_fallido_por_error_api(bd):
+    extraer_v1([TROZO_0], OpenAIFalso([("TROZO_CERO", error_api())]))
+
+    assert trozos_en_la_base(bd) == [
+        {"video_id": V1, "chunk": 0, "estado": "fallido", "motivo": "error_api"}
+    ]
+
+
+def test_de_un_trozo_fallido_no_se_guarda_en_la_base_lo_que_llego_a_extraerse(bd):
+    largo = texto("TROZO_CERO", chunk=0, video_id=V1, jornada=J8, contenido=TEXTO_LARGO)
+    openai_falso = OpenAIFalso(
+        [
+            (TEXTO_ENTERO, cortada()),
+            (PRIMERA_MITAD, completa(INSIGHT_RAFINA)),
+            (SEGUNDA_MITAD, error_api()),
+        ]
+    )
+
+    extraer_v1([largo], openai_falso)
+
+    assert insights_en_la_base(bd) == 0
+
+
+def test_un_trozo_fallido_que_responde_al_repetir_pasa_a_procesado_y_deja_de_estar_fallido(bd):
+    extraer_v1([TROZO_0], OpenAIFalso([("TROZO_CERO", error_api())]))
+
+    extraer_v1([TROZO_0], OpenAIFalso([("TROZO_CERO", completa(INSIGHT_RAFINA))]))
+
+    assert trozos_en_la_base(bd) == [
+        {"video_id": V1, "chunk": 0, "estado": "procesado", "motivo": None}
+    ]
+
+
+def test_un_trozo_fallido_que_responde_al_repetir_guarda_sus_insights_en_la_base(bd):
+    extraer_v1([TROZO_0], OpenAIFalso([("TROZO_CERO", error_api())]))
+
+    extraer_v1([TROZO_0], OpenAIFalso([("TROZO_CERO", completa(INSIGHT_RAFINA))]))
+
+    assert nombres_en_la_base(bd) == ["Rafiña"]
+
+
+def extraccion_interrumpida_en_el_trozo_1():
+    openai_falso = OpenAIFalso(
+        [
+            ("TROZO_CERO", completa(*DEL_TROZO[0])),
+            ("TROZO_UNO", RuntimeError("error inesperado")),
+        ]
+    )
+    with pytest.raises(RuntimeError):
+        extraer_v1([TROZO_0, TROZO_1], openai_falso)
+
+
+def test_si_la_extraccion_se_interrumpe_tras_el_trozo_0_sus_insights_quedan_en_la_base(bd):
+    extraccion_interrumpida_en_el_trozo_1()
+
+    assert nombres_en_la_base(bd) == ["Rafiña", "la mine"]
+
+
+def test_tras_una_interrupcion_la_siguiente_extraccion_solo_envia_el_trozo_pendiente():
+    extraccion_interrumpida_en_el_trozo_1()
+    openai_falso = OpenAIFalso([("TROZO_UNO", completa(*DEL_TROZO[1]))])
+
+    extraer_v1([TROZO_0, TROZO_1], openai_falso)
+
+    assert len(openai_falso.peticiones) == 1
+
+
+def test_repetir_la_extraccion_de_un_texto_sin_trocear_no_hace_ninguna_peticion_a_openai():
+    sin_trocear = texto("SIN_TROCEAR", chunk=None, video_id=V1, jornada=J8)
+    extraer_v1([sin_trocear], OpenAIFalso([("SIN_TROCEAR", completa(INSIGHT_RAFINA))]))
+    sin_peticiones = OpenAIFalso([])
+
+    extraer_v1([sin_trocear], sin_peticiones)
+
+    assert sin_peticiones.peticiones == []
 
 
 # --- Con el proveedor Anthropic -----------------------------------------------------------------
@@ -605,12 +662,13 @@ def test_al_terminar_en_la_carpeta_de_la_jornada_solo_queda_insights_json(tmp_pa
 INSIGHT_RAPHINHA = insight("Raphinha", accion="alinear", confianza=0.9)
 
 
-def extraer_con_anthropic(textos, datos_dir, anthropic_falso):
+def extraer_con_anthropic(textos, anthropic_falso):
+    registrar_videos(textos)
     return extraer_insights(
         textos,
         jornada=12,
         temporada=2026,
-        datos_dir=datos_dir,
+        bd_url=os.environ["FANTASY_BD_URL"],
         modelo="claude-sonnet-5-5",
         cliente=anthropic_falso.cliente(),
         proveedor="anthropic",
@@ -618,17 +676,17 @@ def extraer_con_anthropic(textos, datos_dir, anthropic_falso):
     )
 
 
-def test_con_anthropic_el_json_de_insights_tras_el_razonamiento_da_los_mismos_insights(tmp_path):
+def test_con_anthropic_el_json_de_insights_tras_el_razonamiento_da_los_mismos_insights():
     anthropic_falso = falso.AnthropicFalso(
         falso.por_marcas([("TEXTO_A", falso.en_json({"insights": [INSIGHT_RAPHINHA]}))])
     )
 
-    resultado = extraer_con_anthropic([texto("TEXTO_A", chunk=1)], tmp_path, anthropic_falso)
+    resultado = extraer_con_anthropic([texto("TEXTO_A", chunk=1)], anthropic_falso)
 
     assert resultado["insights"] == [{**INSIGHT_RAPHINHA, "fuente": fuente(chunk=1)}]
 
 
-def test_con_anthropic_una_respuesta_con_max_tokens_se_trata_como_cortada(tmp_path):
+def test_con_anthropic_una_respuesta_con_max_tokens_se_trata_como_cortada():
     contenido_cortado = json.dumps({"insights": [insight("Fantasma")]})
     anthropic_falso = falso.AnthropicFalso(
         falso.por_marcas(
@@ -640,14 +698,12 @@ def test_con_anthropic_una_respuesta_con_max_tokens_se_trata_como_cortada(tmp_pa
         )
     )
 
-    resultado = extraer_con_anthropic(
-        [texto("TEXTO_A", contenido=TEXTO_LARGO)], tmp_path, anthropic_falso
-    )
+    resultado = extraer_con_anthropic([texto("TEXTO_A", contenido=TEXTO_LARGO)], anthropic_falso)
 
     assert jugadores(resultado) == ["Rafiña", "la mine"]
 
 
-def test_con_anthropic_los_errores_de_la_api_y_de_conexion_se_reintentan(tmp_path):
+def test_con_anthropic_los_errores_de_la_api_y_de_conexion_se_reintentan():
     respuestas = [
         falso.error_api(),
         falso.sin_conexion(),
@@ -655,17 +711,15 @@ def test_con_anthropic_los_errores_de_la_api_y_de_conexion_se_reintentan(tmp_pat
     ]
     anthropic_falso = falso.AnthropicFalso(falso.por_marcas([("TEXTO_A", respuestas)]))
 
-    resultado = extraer_con_anthropic([texto("TEXTO_A")], tmp_path, anthropic_falso)
+    resultado = extraer_con_anthropic([texto("TEXTO_A")], anthropic_falso)
 
     assert jugadores(resultado) == ["Raphinha"]
 
 
-def test_con_anthropic_un_error_de_la_api_que_persiste_deja_el_texto_fallido_por_error_api(
-    tmp_path,
-):
+def test_con_anthropic_un_error_de_la_api_que_persiste_deja_el_texto_fallido_por_error_api():
     anthropic_falso = falso.AnthropicFalso(falso.por_marcas([("TEXTO_A", falso.error_api())]))
 
-    resultado = extraer_con_anthropic([texto("TEXTO_A")], tmp_path, anthropic_falso)
+    resultado = extraer_con_anthropic([texto("TEXTO_A")], anthropic_falso)
 
     assert resultado["fallidos"] == [{"video_id": VIDEO_ID, "chunk": None, "motivo": "error_api"}]
     assert len(anthropic_falso.peticiones) == 3
@@ -675,11 +729,11 @@ def test_con_anthropic_un_error_de_la_api_que_persiste_deja_el_texto_fallido_por
     "no_valida", [falso.rechazada, falso.no_es_json], ids=["rechazo", "texto_que_no_es_json"]
 )
 def test_con_anthropic_un_rechazo_o_un_texto_no_json_deja_el_texto_fallido_por_respuesta_no_valida(
-    tmp_path, no_valida
+    no_valida,
 ):
     anthropic_falso = falso.AnthropicFalso(falso.por_marcas([("TEXTO_A", no_valida())]))
 
-    resultado = extraer_con_anthropic([texto("TEXTO_A")], tmp_path, anthropic_falso)
+    resultado = extraer_con_anthropic([texto("TEXTO_A")], anthropic_falso)
 
     assert resultado["fallidos"] == [
         {"video_id": VIDEO_ID, "chunk": None, "motivo": "respuesta_no_valida"}

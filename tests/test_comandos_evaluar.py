@@ -879,6 +879,57 @@ def test_cada_texto_de_extraccion_se_extrae_una_sola_vez(capsys, datos):
     assert cliente.extracciones == {"TEXTOUNO": 1, "TEXTODOS": 1}
 
 
+def insights_y_trozos(motor):
+    with motor.connect() as conexion:
+        return tuple(
+            conexion.execute(text(f"SELECT count(*) FROM {tabla}")).scalar_one()
+            for tabla in ("insight", "trozo")
+        )
+
+
+def test_la_evaluacion_de_la_extraccion_no_deja_insights_ni_trozos_en_la_base(capsys, datos, base):
+    preparar(datos)
+
+    evaluar(capsys)
+
+    assert insights_y_trozos(base) == (0, 0)
+
+
+def test_un_texto_del_conjunto_ya_procesado_en_la_base_se_envia_igualmente_a_openai(
+    capsys, datos, base
+):
+    preparar(datos)
+    del_conjunto = texto_del_conjunto("TEXTOUNO", 0)
+    with base.begin() as conexion:
+        conexion.execute(
+            text(
+                "INSERT INTO jornada (temporada, numero) VALUES (:temporada, :jornada)"
+                " ON CONFLICT DO NOTHING"
+            ),
+            del_conjunto,
+        )
+        conexion.execute(
+            text(
+                "INSERT INTO video (video_id, canal, titulo, fecha, url, temporada, jornada)"
+                " VALUES (:video_id, :canal, :titulo, CAST(:fecha AS date), :url, :temporada,"
+                " :jornada)"
+            ),
+            del_conjunto,
+        )
+        conexion.execute(
+            text(
+                "INSERT INTO trozo (video_id, chunk, estado)"
+                " VALUES (:video_id, :chunk, 'procesado')"
+            ),
+            del_conjunto,
+        )
+    cliente = OpenAIFalso()
+
+    evaluar(capsys, con=servicios(cliente=cliente))
+
+    assert cliente.extracciones["TEXTOUNO"] == 1
+
+
 def test_cada_caso_de_recomendacion_se_recomienda_una_sola_vez(capsys, datos):
     preparar(datos, casos=(2, 3))
     cliente = OpenAIFalso()

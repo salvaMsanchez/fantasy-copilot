@@ -723,14 +723,11 @@ def test_de_dos_videos_con_la_misma_transcripcion_solo_se_pide_una_extraccion(ca
 
 
 def test_de_dos_videos_con_la_misma_transcripcion_quedan_los_insights_del_publicado_antes(
-    capsys, datos
+    capsys, base
 ):
     ingesta_j8(capsys, jornada_perfecta=[(PODCAST_J8, CONTENIDO), (PODCAST_J8_COPIA, CONTENIDO)])
 
-    guardados = json.loads(
-        (datos / str(TEMPORADA) / "j08" / "insights.json").read_text(encoding="utf-8")
-    )
-    assert {insight["fuente"]["video_id"] for insight in guardados["insights"]} == {"podcast0710"}
+    assert consultar(base, "SELECT DISTINCT video_id FROM insight") == [{"video_id": "podcast0710"}]
 
 
 def test_de_tres_videos_con_la_misma_transcripcion_solo_se_pide_una_extraccion(capsys):
@@ -1310,6 +1307,32 @@ def test_tras_detenerse_la_ingesta_la_siguiente_no_vuelve_a_pedir_la_transcripci
     ingesta_v1_v2(capsys, transcripciones=transcripciones)
 
     assert transcripciones.pedidas == ["v2"]
+
+
+def insights_de_la_jornada_8(datos):
+    return datos / str(TEMPORADA) / "j08" / "insights.json"
+
+
+def test_tras_la_ingesta_no_queda_el_fichero_de_insights_de_la_jornada(capsys, datos):
+    ingesta_v1_v2(capsys)
+
+    assert not insights_de_la_jornada_8(datos).exists()
+
+
+def test_un_fichero_de_insights_con_la_base_vacia_no_evita_enviar_los_trozos_a_openai(
+    capsys, datos
+):
+    fichero = insights_de_la_jornada_8(datos)
+    fichero.parent.mkdir(parents=True)
+    procesados = [{"video_id": "v1", "chunk": chunk} for chunk in (None, 0, 1)]
+    fichero.write_text(
+        json.dumps({"insights": [], "procesados": procesados, "fallidos": []}), encoding="utf-8"
+    )
+    cliente = OpenAIFalso()
+
+    ingesta_v1_v2(capsys, cliente=cliente)
+
+    assert cliente.extracciones == 1
 
 
 def test_una_segunda_ingesta_da_las_mismas_cifras_de_videos_y_transcripciones_en_el_resumen(

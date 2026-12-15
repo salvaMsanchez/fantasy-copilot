@@ -1,7 +1,9 @@
 import json
 import time
-from pathlib import Path
 
+from sqlalchemy import text
+
+from fantasy_copilot.bd import crear_motor
 from fantasy_copilot.proveedores import ERRORES_API, pedir
 from fantasy_copilot.textos import CAMPOS_VIDEO
 
@@ -79,10 +81,6 @@ CONTEXTO DEL VÍDEO:
 - Jornada: {jornada}"""
 
 
-class ErrorInsightsGuardados(Exception):
-    pass
-
-
 class _TextoFallido(Exception):
     def __init__(self, motivo: str) -> None:
         super().__init__(motivo)
@@ -94,76 +92,194 @@ def extraer_insights(
     *,
     jornada: int,
     temporada: int,
-    datos_dir: Path,
+    bd_url: str,
     modelo: str,
     cliente,
     proveedor: str = "openai",
     esperar=time.sleep,
 ) -> dict:
-    fichero = Path(datos_dir) / str(temporada) / f"j{jornada:02d}" / "insights.json"
-    fichero.parent.mkdir(parents=True, exist_ok=True)
-    resultado = _leer_guardado(fichero)
-    procesados = {(texto["video_id"], texto["chunk"]) for texto in resultado["procesados"]}
+    """Extrae los textos aún no procesados y guarda cada trozo en la base al terminarlo, así que
+    una extracción interrumpida se reanuda donde se quedó. El vídeo de cada texto ya está en
+    `video` desde la ingesta."""
+    motor = crear_motor(bd_url)
+    try:
+        return _extraer(
+            textos,
+            _AlmacenBase(motor, textos),
+            modelo=modelo,
+            cliente=cliente,
+            proveedor=proveedor,
+            esperar=esperar,
+        )
+    finally:
+        motor.dispose()
 
+
+def extraer_sin_guardar(
+    textos: list[dict], *, modelo: str, cliente, proveedor: str = "openai", esperar=time.sleep
+) -> dict:
+    """La misma extracción, sin leer ni escribir nada en la base."""
+    return _extraer(
+        textos,
+        _AlmacenMemoria(),
+        modelo=modelo,
+        cliente=cliente,
+        proveedor=proveedor,
+        esperar=esperar,
+    )
+
+
+def _extraer(textos, almacen, *, modelo, cliente, proveedor, esperar) -> dict:
+    procesados = almacen.procesados()
     for texto in textos:
         clave = (texto["video_id"], texto["chunk"])
         if clave in procesados:
             continue
-        identidad = {"video_id": texto["video_id"], "chunk": texto["chunk"]}
-        resultado["fallidos"] = [
-            fallido
-            for fallido in resultado["fallidos"]
-            if (fallido["video_id"], fallido["chunk"]) != clave
-        ]
         try:
             insights = _extraer_de_texto(
                 texto, modelo=modelo, cliente=cliente, proveedor=proveedor, esperar=esperar
             )
         except _TextoFallido as fallo:
-            resultado["fallidos"].append({**identidad, "motivo": fallo.motivo})
+            almacen.guardar(texto, None, fallo.motivo)
         else:
-            resultado["insights"].extend(insights)
-            resultado["procesados"].append(identidad)
+            almacen.guardar(texto, insights, None)
             procesados.add(clave)
-        _guardar(fichero, resultado)
+    return almacen.resultado({(texto["video_id"], texto["chunk"]) for texto in textos})
 
-    entrada = {(texto["video_id"], texto["chunk"]) for texto in textos}
-    return {
-        "insights": [
-            insight
-            for insight in resultado["insights"]
-            if (insight["fuente"]["video_id"], insight["fuente"]["chunk"]) in entrada
-        ],
-        **{
-            clave: [
-                item for item in resultado[clave] if (item["video_id"], item["chunk"]) in entrada
+
+class _AlmacenMemoria:
+    def __init__(self) -> None:
+        self._insights, self._trozos = [], {}
+
+    def procesados(self) -> set:
+        return set()
+
+    def guardar(self, texto: dict, insights: list[dict] | None, motivo: str | None) -> None:
+        clave = (texto["video_id"], texto["chunk"])
+        self._trozos.pop(clave, None)
+        self._trozos[clave] = motivo
+        self._insights.extend(insights or [])
+
+    def resultado(self, entrada: set) -> dict:
+        return {
+            "insights": self._insights,
+            "procesados": [_identidad(c) for c, motivo in self._trozos.items() if motivo is None],
+            "fallidos": [
+                {**_identidad(c), "motivo": motivo}
+                for c, motivo in self._trozos.items()
+                if motivo is not None
+            ],
+        }
+
+
+class _AlmacenBase:
+    def __init__(self, motor, textos: list[dict]) -> None:
+        self._motor = motor
+        self._videos = sorted({texto["video_id"] for texto in textos})
+
+    def _trozos(self, conexion) -> list:
+        return conexion.execute(
+            text(
+                "SELECT video_id, chunk, estado, motivo FROM trozo "
+                "WHERE video_id = ANY(:videos) ORDER BY id"
+            ),
+            {"videos": self._videos},
+        ).all()
+
+    def procesados(self) -> set:
+        with self._motor.connect() as conexion:
+            return {
+                (fila.video_id, fila.chunk)
+                for fila in self._trozos(conexion)
+                if fila.estado == "procesado"
+            }
+
+    def guardar(self, texto: dict, insights: list[dict] | None, motivo: str | None) -> None:
+        clave = {"video_id": texto["video_id"], "chunk": texto["chunk"]}
+        with self._motor.begin() as conexion:
+            conexion.execute(
+                text(
+                    "DELETE FROM trozo WHERE video_id = :video_id "
+                    "AND chunk IS NOT DISTINCT FROM :chunk"
+                ),
+                clave,
+            )
+            conexion.execute(
+                text(
+                    "INSERT INTO trozo (video_id, chunk, estado, motivo) "
+                    "VALUES (:video_id, :chunk, :estado, :motivo)"
+                ),
+                {
+                    **clave,
+                    "estado": "fallido" if insights is None else "procesado",
+                    "motivo": motivo,
+                },
+            )
+            if insights:
+                conexion.execute(
+                    text(
+                        "INSERT INTO insight (video_id, chunk, nombre_transcrito, accion, "
+                        "confianza, razon_corta, forma_actual, dinamica_equipo, calendario_rival, "
+                        "prediccion_puntos, quote_original) VALUES (:video_id, :chunk, :jugador, "
+                        ":accion, :confianza, :razon_corta, :forma_actual, :dinamica_equipo, "
+                        ":calendario_rival, :prediccion_puntos, :quote_original)"
+                    ),
+                    [
+                        {
+                            **clave,
+                            **{campo: insight.get(campo) for campo in _CAMPOS_INSIGHT},
+                            **{c: (insight.get("criterios") or {}).get(c) for c in CRITERIOS},
+                        }
+                        for insight in insights
+                    ],
+                )
+
+    def resultado(self, entrada: set) -> dict:
+        with self._motor.connect() as conexion:
+            trozos = [f for f in self._trozos(conexion) if (f.video_id, f.chunk) in entrada]
+            filas = conexion.execute(
+                text(
+                    "SELECT i.*, v.canal, v.titulo, v.fecha, v.url, v.temporada, v.jornada "
+                    "FROM insight i JOIN video v USING (video_id) "
+                    "WHERE i.video_id = ANY(:videos) ORDER BY i.id"
+                ),
+                {"videos": self._videos},
+            ).mappings()
+            insights = [
+                _insight_de_fila(f) for f in filas if (f["video_id"], f["chunk"]) in entrada
             ]
-            for clave in ("procesados", "fallidos")
-        },
+        return {
+            "insights": insights,
+            "procesados": [
+                _identidad((f.video_id, f.chunk)) for f in trozos if f.estado == "procesado"
+            ],
+            "fallidos": [
+                {**_identidad((f.video_id, f.chunk)), "motivo": f.motivo}
+                for f in trozos
+                if f.estado == "fallido"
+            ],
+        }
+
+
+_CAMPOS_INSIGHT = ("jugador", "accion", "confianza", "razon_corta", "quote_original")
+
+
+def _identidad(clave: tuple) -> dict:
+    return {"video_id": clave[0], "chunk": clave[1]}
+
+
+def _insight_de_fila(fila) -> dict:
+    fuente = {campo: fila[campo] for campo in CAMPOS_VIDEO}
+    fuente["fecha"] = fila["fecha"].isoformat() if fila["fecha"] else None
+    return {
+        "jugador": fila["nombre_transcrito"],
+        "accion": fila["accion"],
+        "confianza": fila["confianza"],
+        "razon_corta": fila["razon_corta"],
+        "criterios": {criterio: fila[criterio] for criterio in CRITERIOS},
+        "quote_original": fila["quote_original"],
+        "fuente": {**fuente, "chunk": fila["chunk"]},
     }
-
-
-def _leer_guardado(fichero: Path) -> dict:
-    claves = ("insights", "procesados", "fallidos")
-    if not fichero.exists():
-        return {clave: [] for clave in claves}
-    try:
-        guardado = json.loads(fichero.read_text(encoding="utf-8"))
-    except ValueError:
-        guardado = None
-    if not isinstance(guardado, dict) or any(
-        not isinstance(guardado.get(clave), list) for clave in claves
-    ):
-        raise ErrorInsightsGuardados(
-            f"El fichero {fichero} está dañado: corrígelo o bórralo para extraer de nuevo"
-        )
-    return guardado
-
-
-def _guardar(fichero: Path, resultado: dict) -> None:
-    temporal = fichero.with_name(fichero.name + ".tmp")
-    temporal.write_text(json.dumps(resultado, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporal.replace(fichero)
 
 
 def _extraer_de_texto(texto: dict, *, modelo: str, cliente, proveedor: str, esperar) -> list[dict]:
