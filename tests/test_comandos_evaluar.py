@@ -1142,6 +1142,47 @@ def test_el_informe_da_el_proveedor_de_los_modelos(capsys, datos, monkeypatch, p
     assert proveedor in informe(datos)
 
 
+@pytest.fixture
+def peticiones_http(monkeypatch):
+    """Sustituye el transporte HTTP de los SDK: guarda (host, modelo) y responde con un 400."""
+    import httpx
+    import httpx2
+
+    enviadas = []
+    for libreria in (httpx, httpx2):
+
+        async def responder(self, request, libreria=libreria):
+            cuerpo = json.loads(request.content or b"{}")
+            enviadas.append((request.url.host, cuerpo.get("model")))
+            return libreria.Response(
+                400,
+                json={"error": {"type": "invalid_request_error", "message": "rechazada"}},
+                request=request,
+            )
+
+        monkeypatch.setattr(libreria.AsyncHTTPTransport, "handle_async_request", responder)
+    return enviadas
+
+
+@pytest.mark.parametrize(
+    ("proveedor", "host"), [("anthropic", "api.anthropic.com"), ("openai", "api.openai.com")]
+)
+def test_el_juez_de_los_servicios_reales_pide_al_proveedor_elegido_con_el_modelo_recibido(
+    monkeypatch, peticiones_http, proveedor, host
+):
+    import asyncio
+
+    from fantasy_copilot.comandos import _servicios_reales
+
+    monkeypatch.setenv("FANTASY_PROVEEDOR", proveedor)
+    juez = _servicios_reales().juez("clave-de-prueba", "modelo-del-agente")
+
+    with pytest.raises(Exception):  # noqa: B017 - la API sustituida rechaza la petición
+        asyncio.run(juez.agenerate("Di algo", StatementGeneratorOutput))
+
+    assert set(peticiones_http) == {(host, "modelo-del-agente")}
+
+
 class JuezQueRechazaLaClave(JuezFalso):
     """Hace de juez de RAGAS sobre Anthropic cuando la API rechaza la clave y la repite."""
 
