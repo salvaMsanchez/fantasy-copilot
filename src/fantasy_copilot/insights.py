@@ -2,8 +2,7 @@ import json
 import time
 from pathlib import Path
 
-from openai import OpenAIError
-
+from fantasy_copilot.proveedores import ERRORES_API, pedir
 from fantasy_copilot.textos import CAMPOS_VIDEO
 
 ACCIONES = ("alinear", "evitar")
@@ -98,6 +97,7 @@ def extraer_insights(
     datos_dir: Path,
     modelo: str,
     cliente,
+    proveedor: str = "openai",
     esperar=time.sleep,
 ) -> dict:
     fichero = Path(datos_dir) / str(temporada) / f"j{jornada:02d}" / "insights.json"
@@ -116,7 +116,9 @@ def extraer_insights(
             if (fallido["video_id"], fallido["chunk"]) != clave
         ]
         try:
-            insights = _extraer_de_texto(texto, modelo=modelo, cliente=cliente, esperar=esperar)
+            insights = _extraer_de_texto(
+                texto, modelo=modelo, cliente=cliente, proveedor=proveedor, esperar=esperar
+            )
         except _TextoFallido as fallo:
             resultado["fallidos"].append({**identidad, "motivo": fallo.motivo})
         else:
@@ -164,8 +166,18 @@ def _guardar(fichero: Path, resultado: dict) -> None:
     temporal.replace(fichero)
 
 
-def _extraer_de_texto(texto: dict, *, modelo: str, cliente, esperar) -> list[dict]:
-    insights = _consultar(texto, texto["texto"], modelo=modelo, cliente=cliente, esperar=esperar)
+def _extraer_de_texto(texto: dict, *, modelo: str, cliente, proveedor: str, esperar) -> list[dict]:
+    def consultar(transcripcion):
+        return _consultar(
+            texto,
+            transcripcion,
+            modelo=modelo,
+            cliente=cliente,
+            proveedor=proveedor,
+            esperar=esperar,
+        )
+
+    insights = consultar(texto["texto"])
     if insights is None:
         palabras = texto["texto"].split()
         mitad = len(palabras) // 2
@@ -173,9 +185,7 @@ def _extraer_de_texto(texto: dict, *, modelo: str, cliente, esperar) -> list[dic
         for parte in (palabras[:mitad], palabras[mitad:]):
             de_la_parte = None
             if parte:
-                de_la_parte = _consultar(
-                    texto, " ".join(parte), modelo=modelo, cliente=cliente, esperar=esperar
-                )
+                de_la_parte = consultar(" ".join(parte))
             if de_la_parte is None:
                 raise _TextoFallido("respuesta_cortada")
             insights.extend(de_la_parte)
@@ -184,29 +194,27 @@ def _extraer_de_texto(texto: dict, *, modelo: str, cliente, esperar) -> list[dic
     return [{**insight, "fuente": dict(fuente)} for insight in insights if _es_valido(insight)]
 
 
-def _consultar(texto: dict, transcripcion: str, *, modelo: str, cliente, esperar):
+def _consultar(texto: dict, transcripcion: str, *, modelo: str, cliente, proveedor, esperar):
     """Devuelve los insights de la respuesta, o None si llegó cortada por límite de tokens."""
-    mensajes = [
-        {"role": "system", "content": INSTRUCCIONES + _CONTEXTO.format(**texto)},
-        {"role": "user", "content": transcripcion},
-    ]
     for intento in range(1, INTENTOS + 1):
         try:
-            respuesta = cliente.chat.completions.create(
-                model=modelo,
-                messages=mensajes,
-                response_format=ESQUEMA_INSIGHTS,
-                max_completion_tokens=MAXIMO_TOKENS_RESPUESTA,
-                temperature=TEMPERATURA,
+            contenido, cortada = pedir(
+                cliente,
+                proveedor,
+                modelo=modelo,
+                instrucciones=INSTRUCCIONES + _CONTEXTO.format(**texto),
+                contenido=transcripcion,
+                esquema=ESQUEMA_INSIGHTS,
+                maximo_tokens=MAXIMO_TOKENS_RESPUESTA,
+                temperatura=TEMPERATURA,
             )
-            eleccion = respuesta.choices[0]
-            if eleccion.finish_reason == "length":
+            if cortada:
                 return None
-            insights = json.loads(eleccion.message.content)["insights"]
+            insights = json.loads(contenido)["insights"]
             if not isinstance(insights, list):
                 raise TypeError("insights no es una lista")
             return insights
-        except OpenAIError:
+        except ERRORES_API:
             motivo = "error_api"
         except (ValueError, TypeError, KeyError):
             motivo = "respuesta_no_valida"

@@ -1,6 +1,7 @@
 import json
 from types import SimpleNamespace
 
+import anthropic_falso as falso
 import openai
 import pytest
 from ragas.llms.base import InstructorBaseRagasLLM
@@ -10,7 +11,7 @@ from ragas.metrics.collections.faithfulness.util import (
 )
 
 from fantasy_copilot.agente import recomendar_once
-from fantasy_copilot.evaluacion import evaluar_fidelidad
+from fantasy_copilot.evaluacion import crear_juez, evaluar_fidelidad
 
 JORNADA = 8
 TEMPORADA = 2026
@@ -364,3 +365,53 @@ def test_el_juez_no_recibe_peticiones_por_un_resumen_sin_datos_con_insights_reci
     evaluar_con_oblak_sin_datos(juez)
 
     assert len(juez.peticiones) == 4
+
+
+# --- Juez con el proveedor Anthropic ------------------------------------------------------------
+
+
+def _prompt(peticion):
+    partes = []
+    for mensaje in peticion.get("messages", []):
+        contenido = mensaje.get("content")
+        if isinstance(contenido, str):
+            partes.append(contenido)
+        else:
+            partes.extend(bloque.get("text", "") for bloque in contenido)
+    return "\n".join(partes)
+
+
+def juez_anthropic(peticion):
+    """Responde a RAGAS con `VEREDICTOS`: afirmaciones de un resumen o veredictos de afirmaciones.
+
+    Contesta con una llamada a la herramienta si la petición ofrece herramientas y, si no, con el
+    JSON en el texto; siempre tras un bloque de razonamiento.
+    """
+    datos = json.loads(_prompt(peticion).rsplit("input: ", 1)[1].rsplit("Output:", 1)[0])
+    if "answer" in datos:
+        (resumen,) = [r for r in VEREDICTOS if r in datos["answer"]]
+        salida = {"statements": [a for a, _, _ in VEREDICTOS[resumen]]}
+    else:
+        veredictos = next(
+            v for v in VEREDICTOS.values() if [a for a, _, _ in v] == datos["statements"]
+        )
+        salida = {
+            "statements": [{"statement": a, "reason": m, "verdict": v} for a, v, m in veredictos]
+        }
+    if peticion.get("tools"):
+        nombre = peticion["tools"][0]["name"]
+        llamada = falso.pide(("toolu_01", nombre, salida))
+        razonamiento = {"type": "thinking", "thinking": "", "signature": "abc"}
+        return {**llamada, "content": [razonamiento, *llamada["content"]]}
+    return falso.en_json(salida)
+
+
+def test_con_anthropic_el_juez_pide_los_veredictos_a_anthropic_con_el_modelo_indicado():
+    anthropic_falso = falso.AnthropicFalso(juez_anthropic)
+    juez = crear_juez("claude-opus-5-5", anthropic_falso.cliente_asincrono(), proveedor="anthropic")
+
+    resultado = evaluar_fidelidad(recomendar(), juez=juez)
+
+    fidelidades = {n: detalle_de(resultado, n)["fidelidad"] for n in ("Pedri", "Raphinha")}
+    assert fidelidades == {"Pedri": pytest.approx(0.75), "Raphinha": pytest.approx(1.0)}
+    assert set(anthropic_falso.modelos()) == {"claude-opus-5-5"}

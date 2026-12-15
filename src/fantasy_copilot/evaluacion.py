@@ -7,13 +7,12 @@ from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
-from openai import OpenAIError
-
 from fantasy_copilot.agente import PREGUNTA, TAMANO_ONCE, TOP_K, recomendar_once
 from fantasy_copilot.indice import identificador
 from fantasy_copilot.insights import ACCIONES, CRITERIOS, extraer_insights
 from fantasy_copilot.normalizacion import resolver_nombre
 from fantasy_copilot.plantilla import POSICIONES, ErrorPlantilla, clave_nombre
+from fantasy_copilot.proveedores import ERRORES_API, describir_error
 from fantasy_copilot.puntos import ErrorPuntos
 from fantasy_copilot.textos import CAMPOS_VIDEO
 
@@ -36,7 +35,12 @@ class ErrorJornadaSinIngerir(Exception):
 
 
 def evaluar_nombres(
-    *, datos_dir: Path, jugadores_de: Callable[[int], list[dict]], modelo: str, cliente
+    *,
+    datos_dir: Path,
+    jugadores_de: Callable[[int], list[dict]],
+    modelo: str,
+    cliente,
+    proveedor: str = "openai",
 ) -> dict:
     fichero = fichero_conjunto(datos_dir, "nombres")
     temporada, conjunto = _leer_conjunto(fichero)
@@ -59,8 +63,9 @@ def evaluar_nombres(
                 jugadores,
                 modelo=modelo,
                 cliente=cliente,
+                proveedor=proveedor,
             )
-        except (OpenAIError, ValueError, TypeError, KeyError):
+        except (*ERRORES_API, ValueError, TypeError, KeyError):
             obtenido = None
         detalle.append(
             {
@@ -81,7 +86,9 @@ def evaluar_nombres(
     }
 
 
-def evaluar_extraccion(*, datos_dir: Path, modelo: str, cliente, esperar=time.sleep) -> dict:
+def evaluar_extraccion(
+    *, datos_dir: Path, modelo: str, cliente, proveedor: str = "openai", esperar=time.sleep
+) -> dict:
     fichero = fichero_conjunto(datos_dir, "extraccion")
     textos = _leer_conjunto_extraccion(fichero)
 
@@ -99,6 +106,7 @@ def evaluar_extraccion(*, datos_dir: Path, modelo: str, cliente, esperar=time.sl
                 datos_dir=Path(temporal) / str(posicion),
                 modelo=modelo,
                 cliente=cliente,
+                proveedor=proveedor,
                 esperar=esperar,
             )
             extraidos_con_texto += [
@@ -200,6 +208,7 @@ def evaluar_once(
     indice,
     modelo: str,
     cliente,
+    proveedor: str = "openai",
     esperar=time.sleep,
     recomendacion: dict | None = None,
 ) -> dict:
@@ -222,6 +231,7 @@ def evaluar_once(
             indice=indice,
             modelo=modelo,
             cliente=cliente,
+            proveedor=proveedor,
             esperar=esperar,
         )
     once = recomendacion["recomendacion"]["once_recomendado"]
@@ -294,7 +304,9 @@ def _leer_puntos(datos_dir: Path, jornada: int, temporada: int) -> dict[str, int
     return {fila["jugador_id"]: fila["puntos"] for fila in contenido["puntos"]}
 
 
-def crear_juez(modelo: str, cliente_asincrono):
+def crear_juez(modelo: str, cliente_asincrono, proveedor: str = "openai"):
+    if proveedor == "anthropic":
+        return _juez_anthropic(modelo, cliente_asincrono)
     from ragas.llms import llm_factory
 
     juez = llm_factory(modelo, client=cliente_asincrono)
@@ -303,6 +315,29 @@ def crear_juez(modelo: str, cliente_asincrono):
     juez.model_args.pop("max_tokens", None)
     juez.model_args["max_completion_tokens"] = MAXIMO_TOKENS_JUEZ
     return juez
+
+
+def _juez_anthropic(modelo: str, cliente_asincrono):
+    """Juez de RAGAS sobre Anthropic con salida estructurada.
+
+    El adaptador de instructor para Anthropic no sirve aquí: lee el primer bloque de la
+    respuesta, que con Claude es el de razonamiento.
+    """
+    from ragas.llms.base import InstructorBaseRagasLLM
+
+    from fantasy_copilot.proveedores import pedir_anthropic_asincrono
+
+    class JuezAnthropic(InstructorBaseRagasLLM):
+        def generate(self, prompt, response_model):
+            return asyncio.run(self.agenerate(prompt, response_model))
+
+        async def agenerate(self, prompt, response_model):
+            texto = await pedir_anthropic_asincrono(
+                cliente_asincrono, modelo=modelo, prompt=prompt, modelo_respuesta=response_model
+            )
+            return response_model.model_validate_json(texto)
+
+    return JuezAnthropic()
 
 
 def evaluar_fidelidad(recomendacion: dict, *, juez) -> dict:
@@ -387,7 +422,7 @@ async def _juzgar(metrica, anotador, detalle: dict, *, pregunta, respuesta, cont
     # El juez pasa por instructor y OpenAI, que lanzan excepciones de varios tipos.
     except Exception as error:
         detalle["estado"] = "error"
-        detalle["error"] = f"{type(error).__name__}: {error}"
+        detalle["error"] = describir_error(error)
         return
     if not math.isnan(resultado.value):
         detalle["fidelidad"] = resultado.value

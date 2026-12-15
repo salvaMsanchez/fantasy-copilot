@@ -4,7 +4,7 @@ Recomienda alineaciones de LaLiga Fantasy a partir de lo que dicen los analistas
 
 ## ¿Qué hace?
 
-Para una jornada, busca los vídeos de los canales de análisis fantasy, descarga sus transcripciones y extrae con OpenAI recomendaciones estructuradas por jugador (alinear o evitar, con confianza y motivo). Los nombres que deforman los subtítulos automáticos ("Rafiña") se resuelven a jugadores oficiales de la lista de Transfermarkt. Con tu plantilla, resume lo que se dice de cada jugador y propone el once.
+Para una jornada, busca los vídeos de los canales de análisis fantasy, descarga sus transcripciones y extrae con un modelo de lenguaje (Claude de Anthropic por defecto, u OpenAI) recomendaciones estructuradas por jugador (alinear o evitar, con confianza y motivo). Los nombres que deforman los subtítulos automáticos ("Rafiña") se resuelven a jugadores oficiales de la lista de Transfermarkt. Con tu plantilla, resume lo que se dice de cada jugador y propone el once.
 
 ## Pipeline
 
@@ -27,7 +27,8 @@ flowchart TD
 ## Requisitos
 
 - Python 3.11 o posterior.
-- Clave de [OpenAI](https://platform.openai.com).
+- Clave de [Anthropic](https://platform.claude.com), que se crea en la Console, en *API Keys* (no hace falta con el proveedor `openai`).
+- Clave de [OpenAI](https://platform.openai.com), siempre: los embeddings del índice son de OpenAI.
 - Clave de [YouTube Data API v3](https://console.cloud.google.com), de Google Cloud.
 - Opcional: proxy residencial de [Webshare](https://www.webshare.io), si YouTube bloquea la descarga de transcripciones desde tu IP.
 
@@ -42,7 +43,7 @@ pip install -e .
 cp .env.example .env
 ```
 
-Después, rellena las claves en `.env`. El fichero `.env` no se sube al repositorio.
+Después, rellena las claves en `.env`. Las claves van solo en `.env` o en el entorno, nunca en un archivo versionado: `.env` está en `.gitignore`, y el CI falla si algún archivo del repositorio contiene algo con forma de clave de Anthropic (`sk-ant-…`) u OpenAI (`sk-proj-…`).
 
 ## Variables de entorno
 
@@ -50,15 +51,19 @@ Se leen del entorno o del fichero `.env` del directorio desde el que se ejecuta 
 
 | Variable | Obligatoria | Uso | Por defecto |
 |----------|-------------|-----|-------------|
-| `OPENAI_API_KEY` | Sí | Extracción, resolución de nombres, embeddings y recomendación | — |
+| `FANTASY_PROVEEDOR` | No | Proveedor de los modelos de texto: `anthropic` u `openai` | `anthropic` |
+| `ANTHROPIC_API_KEY` | Sí, con el proveedor `anthropic` | Extracción, resolución de nombres, recomendación y juez de la evaluación | — |
+| `OPENAI_API_KEY` | Sí | Embeddings; con el proveedor `openai`, también los modelos de texto | — |
 | `YOUTUBE_API_KEY` | Sí, para `ingesta` | Búsqueda de vídeos | — |
 | `WEBSHARE_PROXY_USERNAME` | No | Proxy para las transcripciones; se definen las dos o ninguna | — |
 | `WEBSHARE_PROXY_PASSWORD` | No | Proxy para las transcripciones; se definen las dos o ninguna | — |
 | `FANTASY_DATOS_DIR` | No | Carpeta donde se guardan los datos | `datos` |
-| `FANTASY_MODELO_EXTRACCION` | No | Modelo que extrae los insights | `gpt-5.4-nano` |
-| `FANTASY_MODELO_NORMALIZACION` | No | Modelo que resuelve los nombres | `gpt-5.4-nano` |
-| `FANTASY_MODELO_AGENTE` | No | Modelo que resume y recomienda el once | `gpt-5.4-mini` |
-| `FANTASY_MODELO_EMBEDDINGS` | No | Modelo de embeddings del índice | `text-embedding-3-small` |
+| `FANTASY_MODELO_EXTRACCION` | No | Modelo que extrae los insights | `claude-sonnet-5-5` · `gpt-5.4-nano` |
+| `FANTASY_MODELO_NORMALIZACION` | No | Modelo que resuelve los nombres | `claude-sonnet-5-5` · `gpt-5.4-nano` |
+| `FANTASY_MODELO_AGENTE` | No | Modelo que resume, recomienda el once y juzga la fidelidad | `claude-opus-5-5` · `gpt-5.4-mini` |
+| `FANTASY_MODELO_EMBEDDINGS` | No | Modelo de embeddings del índice, siempre de OpenAI | `text-embedding-3-small` |
+
+Los modelos por defecto dependen del proveedor (Anthropic · OpenAI). Si se define uno, se usa ese con cualquier proveedor; para cambiar de proveedor basta con cambiar `FANTASY_PROVEEDOR` y dejar los modelos vacíos.
 
 ## Uso
 
@@ -107,7 +112,7 @@ pip install -e ".[eval]"
 fantasy-copilot evaluar
 ```
 
-Mide cada etapa contra conjuntos etiquetados a mano y escribe un informe en `datos/evaluacion/informes/<AAAA-MM-DD>.md` (si se repite el mismo día, lo sustituye). Necesita el extra `eval` (RAGAS) y hace peticiones de pago a OpenAI: extrae los textos, resuelve los nombres, recomienda cada caso y usa el modelo del agente como juez de la fidelidad. También descarga de futbolfantasy.com los puntos que falten de cada jornada evaluada y de las anteriores, y la lista oficial de Transfermarkt si no está.
+Mide cada etapa contra conjuntos etiquetados a mano y escribe un informe en `datos/evaluacion/informes/<AAAA-MM-DD>.md` (si se repite el mismo día, lo sustituye). Necesita el extra `eval` (RAGAS) y hace peticiones de pago al proveedor elegido (y a OpenAI para los embeddings): extrae los textos, resuelve los nombres, recomienda cada caso y usa el modelo del agente como juez de la fidelidad. También descarga de futbolfantasy.com los puntos que falten de cada jornada evaluada y de las anteriores, y la lista oficial de Transfermarkt si no está.
 
 Los conjuntos van en `datos/evaluacion/`, fuera de git. Basta con uno; los que falten se indican en el informe:
 
@@ -155,6 +160,7 @@ ruff check src tests
 ## Tecnologías
 
 - Python · argparse
+- Anthropic: API de mensajes con salida estructurada y herramientas
 - OpenAI: chat completions con salida estructurada y herramientas, embeddings
 - ChromaDB, en memoria
 - YouTube Data API v3 (`google-api-python-client`) · `youtube-transcript-api` · Webshare

@@ -2,6 +2,7 @@ import json
 import re
 from types import SimpleNamespace
 
+import anthropic_falso as falso
 import openai
 import pytest
 
@@ -597,3 +598,89 @@ def test_al_terminar_en_la_carpeta_de_la_jornada_solo_queda_insights_json(tmp_pa
 
     carpeta = fichero(tmp_path).parent
     assert [entrada.name for entrada in carpeta.iterdir()] == ["insights.json"]
+
+
+# --- Con el proveedor Anthropic -----------------------------------------------------------------
+
+INSIGHT_RAPHINHA = insight("Raphinha", accion="alinear", confianza=0.9)
+
+
+def extraer_con_anthropic(textos, datos_dir, anthropic_falso):
+    return extraer_insights(
+        textos,
+        jornada=12,
+        temporada=2026,
+        datos_dir=datos_dir,
+        modelo="claude-sonnet-5-5",
+        cliente=anthropic_falso.cliente(),
+        proveedor="anthropic",
+        esperar=lambda segundos: None,
+    )
+
+
+def test_con_anthropic_el_json_de_insights_tras_el_razonamiento_da_los_mismos_insights(tmp_path):
+    anthropic_falso = falso.AnthropicFalso(
+        falso.por_marcas([("TEXTO_A", falso.en_json({"insights": [INSIGHT_RAPHINHA]}))])
+    )
+
+    resultado = extraer_con_anthropic([texto("TEXTO_A", chunk=1)], tmp_path, anthropic_falso)
+
+    assert resultado["insights"] == [{**INSIGHT_RAPHINHA, "fuente": fuente(chunk=1)}]
+
+
+def test_con_anthropic_una_respuesta_con_max_tokens_se_trata_como_cortada(tmp_path):
+    contenido_cortado = json.dumps({"insights": [insight("Fantasma")]})
+    anthropic_falso = falso.AnthropicFalso(
+        falso.por_marcas(
+            [
+                (TEXTO_ENTERO, falso.cortada(contenido_cortado)),
+                (PRIMERA_MITAD, falso.en_json({"insights": [INSIGHT_RAFINA]})),
+                (SEGUNDA_MITAD, falso.en_json({"insights": [INSIGHT_LAMINE]})),
+            ]
+        )
+    )
+
+    resultado = extraer_con_anthropic(
+        [texto("TEXTO_A", contenido=TEXTO_LARGO)], tmp_path, anthropic_falso
+    )
+
+    assert jugadores(resultado) == ["Rafiña", "la mine"]
+
+
+def test_con_anthropic_los_errores_de_la_api_y_de_conexion_se_reintentan(tmp_path):
+    respuestas = [
+        falso.error_api(),
+        falso.sin_conexion(),
+        falso.en_json({"insights": [INSIGHT_RAPHINHA]}),
+    ]
+    anthropic_falso = falso.AnthropicFalso(falso.por_marcas([("TEXTO_A", respuestas)]))
+
+    resultado = extraer_con_anthropic([texto("TEXTO_A")], tmp_path, anthropic_falso)
+
+    assert jugadores(resultado) == ["Raphinha"]
+
+
+def test_con_anthropic_un_error_de_la_api_que_persiste_deja_el_texto_fallido_por_error_api(
+    tmp_path,
+):
+    anthropic_falso = falso.AnthropicFalso(falso.por_marcas([("TEXTO_A", falso.error_api())]))
+
+    resultado = extraer_con_anthropic([texto("TEXTO_A")], tmp_path, anthropic_falso)
+
+    assert resultado["fallidos"] == [{"video_id": VIDEO_ID, "chunk": None, "motivo": "error_api"}]
+    assert len(anthropic_falso.peticiones) == 3
+
+
+@pytest.mark.parametrize(
+    "no_valida", [falso.rechazada, falso.no_es_json], ids=["rechazo", "texto_que_no_es_json"]
+)
+def test_con_anthropic_un_rechazo_o_un_texto_no_json_deja_el_texto_fallido_por_respuesta_no_valida(
+    tmp_path, no_valida
+):
+    anthropic_falso = falso.AnthropicFalso(falso.por_marcas([("TEXTO_A", no_valida())]))
+
+    resultado = extraer_con_anthropic([texto("TEXTO_A")], tmp_path, anthropic_falso)
+
+    assert resultado["fallidos"] == [
+        {"video_id": VIDEO_ID, "chunk": None, "motivo": "respuesta_no_valida"}
+    ]

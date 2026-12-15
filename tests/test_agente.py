@@ -2,6 +2,7 @@ import json
 import re
 from types import SimpleNamespace
 
+import anthropic_falso as falso
 import openai
 import pytest
 
@@ -356,3 +357,82 @@ def test_las_peticiones_usan_el_modelo_del_agente_de_la_configuracion(tmp_path, 
     recomendar(indice, openai_falso, modelo=cargar_configuracion().modelo_agente)
 
     assert [peticion["modelo"] for peticion in openai_falso.peticiones] == ["modelo-z", "modelo-z"]
+
+
+# --- Con el proveedor Anthropic -----------------------------------------------------------------
+
+
+def recomendar_con_anthropic(indice, responder):
+    return recomendar_once(
+        PLANTILLA,
+        jornada=JORNADA,
+        temporada=TEMPORADA,
+        indice=indice,
+        modelo="claude-opus-5-5",
+        cliente=falso.AnthropicFalso(responder).cliente(),
+        proveedor="anthropic",
+        esperar=lambda segundos: None,
+    )
+
+
+def resumen_de_raphinha(respuesta):
+    """Responde `respuesta` al resumen de Raphinha y como el doble de OpenAI a lo demás."""
+    resto = falso.como_openai(OpenAIFalso())
+
+    def responder(peticion):
+        if falso.etapa(peticion) == "resumen_jugador" and "Raphinha" in falso.enviado(peticion):
+            return respuesta() if callable(respuesta) else respuesta
+        return resto(peticion)
+
+    return responder
+
+
+def test_con_anthropic_el_resumen_y_la_recomendacion_son_los_que_devuelve_el_modelo():
+    resultado = recomendar_con_anthropic(
+        IndiceFalso([insight("Raphinha")]), falso.como_openai(OpenAIFalso())
+    )
+
+    assert resumen_de(resultado, "Raphinha") == RESUMEN_RAPHINHA
+    assert resultado["recomendacion"] == ONCE_VALIDO
+
+
+def test_con_anthropic_un_once_de_diez_jugadores_lleva_un_aviso_con_el_numero_recibido():
+    diez = OpenAIFalso(final=_respuesta(recomendacion(NOMBRES[:10])))
+
+    resultado = recomendar_con_anthropic(indice_con_todos(), falso.como_openai(diez))
+
+    assert any("10" in aviso for aviso in resultado["recomendacion"]["advertencias"])
+
+
+def test_con_anthropic_un_resumen_que_falla_dos_veces_y_luego_responde_es_el_del_modelo():
+    dos_fallos = OpenAIFalso(
+        resumenes={"Raphinha": [error_api(), error_api(), _respuesta(RESUMEN_RAPHINHA)]}
+    )
+
+    resultado = recomendar_con_anthropic(
+        IndiceFalso([insight("Raphinha")]), falso.como_openai(dos_fallos)
+    )
+
+    assert resumen_de(resultado, "Raphinha") == RESUMEN_RAPHINHA
+
+
+@pytest.mark.parametrize(
+    "fallo",
+    [falso.error_api, falso.rechazada, falso.no_es_json],
+    ids=["error_api", "rechazo", "texto_que_no_es_json"],
+)
+def test_con_anthropic_un_resumen_que_no_se_obtiene_deja_al_jugador_sin_datos(fallo):
+    resultado = recomendar_con_anthropic(
+        IndiceFalso([insight("Raphinha")]), resumen_de_raphinha(fallo)
+    )
+
+    assert resumen_de(resultado, "Raphinha")["accion_recomendada"] == "sin_datos"
+
+
+def test_con_anthropic_si_falla_la_peticion_final_se_produce_un_error():
+    final_fallida = OpenAIFalso(final=error_api())
+
+    with pytest.raises(ErrorRecomendacion):
+        recomendar_con_anthropic(
+            IndiceFalso([insight("Raphinha")]), falso.como_openai(final_fallida)
+        )
