@@ -57,6 +57,8 @@ docker compose down   # lo para y conserva los datos
 fantasy-copilot migrar  # crea o actualiza el esquema; repetirlo no cambia nada
 ```
 
+Para pasar a la base las jornadas que ya se ingirieron en JSON, sin volver a llamar a los modelos, ejecuta `fantasy-copilot importar` después de `fantasy-copilot migrar`. Lee `FANTASY_DATOS_DIR`, no toca sus ficheros y se puede repetir: deja lo mismo que una sola vez. Si algún fichero está dañado, lo nombra y no importa nada.
+
 Crea dos bases, `fantasy` (de trabajo) y `fantasy_tests` (solo para los tests), con el usuario `fantasy` y la contraseña `fantasy`, que son credenciales de desarrollo. Los datos se guardan en un volumen y sobreviven a `docker compose down`. `docker compose down -v` borra el volumen, y al volver a levantarla las dos bases se crean vacías.
 
 ## Variables de entorno

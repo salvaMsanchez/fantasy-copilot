@@ -120,6 +120,8 @@ def main(argv: list[str] | None = None, servicios: Servicios | None = None) -> i
             _evaluar(servicios)
         elif argumentos.comando == "migrar":
             _migrar()
+        elif argumentos.comando == "importar":
+            _importar()
         else:
             _recomendar(argumentos.jornada, argumentos.temporada, argumentos.plantilla, servicios)
     except (_ErrorComando, *ERRORES_PREVISTOS) as error:
@@ -144,6 +146,9 @@ def _parser() -> argparse.ArgumentParser:
         )
     recomendar.add_argument("--plantilla", type=Path, required=True)
     subcomandos.add_parser("migrar", help="Crea o actualiza el esquema de la base de datos")
+    subcomandos.add_parser(
+        "importar", help="Carga en la base de datos las jornadas ya ingeridas en JSON"
+    )
     subcomandos.add_parser(
         "evaluar", help="Evalúa el pipeline con los conjuntos etiquetados y escribe un informe"
     )
@@ -276,6 +281,26 @@ def _migrar() -> None:
     except ErrorConexion as error:
         raise _ErrorComando(str(error)) from None
     print("El esquema de la base de datos está al día")
+
+
+def _importar() -> None:
+    from sqlalchemy.exc import IntegrityError, OperationalError
+
+    from fantasy_copilot.bd.importar import ErrorImportacion, ErrorSinMigrar, importar
+
+    configuracion = cargar_configuracion()
+    try:
+        cifras = importar(Path(configuracion.datos_dir), configuracion.bd_url)
+    except (ErrorImportacion, ErrorSinMigrar) as error:
+        raise _ErrorComando(str(error)) from None
+    except OperationalError:
+        raise _ErrorComando("No se puede conectar con la base de datos") from None
+    except IntegrityError as error:
+        raise _ErrorComando(
+            "Los ficheros no cuadran entre sí y no se ha importado nada: "
+            + str(error.orig).splitlines()[0]
+        ) from None
+    print("Importado: " + ", ".join(f"{n} {tabla}" for tabla, n in cifras.items()))
 
 
 def _evaluar(servicios: Servicios) -> None:
