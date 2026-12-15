@@ -95,7 +95,7 @@ La temporada es el año en que empieza: la 2026-27 es `2026`. La jornada va de 1
 fantasy-copilot ingesta --jornada 12 --temporada 2026
 ```
 
-Descarga la lista oficial de jugadores de la temporada (solo la primera vez), busca los vídeos de la jornada, descarga sus transcripciones, extrae los insights y resuelve los nombres. Todo queda en `datos/`, con los insights resueltos en `datos/2026/j12/insights_normalizados.json`. Las transcripciones de un mismo canal que repiten el contenido de otra (un directo subido dos veces, un podcast con otro título) solo se extraen una vez. Termina con un resumen de cifras: vídeos, transcripciones obtenidas, no disponibles y duplicadas, insights extraídos, textos fallidos, insights normalizados y nombres eliminados.
+Descarga la lista oficial de jugadores de la temporada (solo la primera vez), busca los vídeos de la jornada, descarga sus transcripciones, extrae los insights y resuelve los nombres. Los jugadores, los vídeos y las transcripciones quedan en la base de datos; los insights, en `datos/`, con los resueltos en `datos/2026/j12/insights_normalizados.json`. Las transcripciones de un mismo canal que repiten el contenido de otra (un directo subido dos veces, un podcast con otro título) solo se extraen una vez. Termina con un resumen de cifras: vídeos, transcripciones obtenidas, no disponibles y duplicadas, insights extraídos, textos fallidos, insights normalizados y nombres eliminados.
 
 Si se vuelve a ejecutar para la misma jornada, cada etapa aprovecha lo que ya guardó: solo se procesa lo nuevo y lo que falló.
 
@@ -162,7 +162,7 @@ El informe da la precisión y la cobertura de los nombres y de la extracción, e
 - **Jugadores:** la lista oficial de jugadores de LaLiga procede de [Transfermarkt](https://www.transfermarkt.es), una vez por temporada y con pausas entre peticiones.
 - **Puntos:** los puntos de LaLiga Fantasy de cada jornada, para evaluar las recomendaciones, proceden de [futbolfantasy.com](https://www.futbolfantasy.com), con una sola petición por jornada que se guarda para no repetirla.
 - **Uso:** educativo y no comercial, dentro de un programa de formación. No se cobra por nada.
-- **Sin redistribución:** el repositorio no incluye transcripciones ni datos descargados; cada uno los obtiene al ejecutar la ingesta, y quedan en `datos/`, excluida de git.
+- **Sin redistribución:** el repositorio no incluye transcripciones ni datos descargados; cada uno los obtiene al ejecutar la ingesta, y quedan en su base de datos local y en `datos/`, excluida de git.
 - **Autoría:** los análisis y opiniones son de sus creadores. Este proyecto solo los resume y enlaza a los vídeos originales.
 
 ## Notebook original
