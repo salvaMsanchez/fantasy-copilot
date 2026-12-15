@@ -1142,6 +1142,27 @@ def test_el_informe_da_el_proveedor_de_los_modelos(capsys, datos, monkeypatch, p
     assert proveedor in informe(datos)
 
 
+@pytest.mark.parametrize(
+    ("proveedor", "clave"),
+    [("anthropic", CLAVE_ANTHROPIC), ("openai", "sk-openai-de-prueba")],
+)
+def test_evaluar_crea_el_juez_con_la_clave_del_proveedor_y_el_modelo_del_agente(
+    capsys, datos, monkeypatch, proveedor, clave
+):
+    preparar(datos)
+    monkeypatch.setenv("FANTASY_PROVEEDOR", proveedor)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", CLAVE_ANTHROPIC)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-de-prueba")
+    recibidos = []
+    juez = JuezFalso()
+    con = servicios_con_anthropic()
+    con.juez = lambda clave, modelo: recibidos.append((clave, modelo)) or juez
+
+    evaluar(capsys, con=con)
+
+    assert set(recibidos) == {(clave, MODELOS["FANTASY_MODELO_AGENTE"])}
+
+
 @pytest.fixture
 def peticiones_http(monkeypatch):
     """Sustituye el transporte HTTP de los SDK: guarda (host, modelo) y responde con un 400."""

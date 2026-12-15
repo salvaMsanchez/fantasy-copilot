@@ -8,6 +8,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from anthropic import APIError
+
 from fantasy_copilot import informe
 from fantasy_copilot.agente import ErrorRecomendacion, recomendar_once
 from fantasy_copilot.configuracion import ErrorConfiguracion, cargar_configuracion
@@ -119,7 +121,7 @@ def main(argv: list[str] | None = None, servicios: Servicios | None = None) -> i
         else:
             _recomendar(argumentos.jornada, argumentos.temporada, argumentos.plantilla, servicios)
     except (_ErrorComando, *ERRORES_PREVISTOS) as error:
-        mensaje = describir_error(error) if isinstance(error, ERRORES_API) else error
+        mensaje = describir_error(error) if isinstance(error, APIError) else error
         print(f"Error: {mensaje}", file=sys.stderr)
         return 1
     return 0

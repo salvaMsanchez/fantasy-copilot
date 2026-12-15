@@ -214,11 +214,12 @@ def test_con_anthropic_y_sin_modelos_definidos_usa_los_modelos_por_defecto_de_an
 
 
 def test_con_anthropic_el_modelo_del_agente_definido_sustituye_solo_al_del_agente(monkeypatch):
-    monkeypatch.setenv("FANTASY_MODELO_AGENTE", "claude-sonnet-5-5")
+    monkeypatch.setenv("FANTASY_MODELO_AGENTE", "claude-haiku-de-prueba")
 
     config = cargar_configuracion()
 
-    assert (config.modelo_agente, config.modelo_extraccion) == (
+    assert (config.modelo_agente, config.modelo_extraccion, config.modelo_normalizacion) == (
+        "claude-haiku-de-prueba",
         "claude-sonnet-5-5",
         "claude-sonnet-5-5",
     )
