@@ -52,6 +52,12 @@ def datos(tmp_path, monkeypatch):
     return tmp_path / "datos"
 
 
+@pytest.fixture(autouse=True)
+def base(base_migrada):
+    """Los comandos guardan en la base de tests, migrada y vacía al empezar cada test."""
+    return base_migrada
+
+
 # --- Transfermarkt: una sola página de LaLiga con un equipo de doce jugadores ---------------
 
 OFICIALES = [
@@ -569,7 +575,10 @@ def test_una_plantilla_no_valida_termina_con_el_mensaje_de_su_validacion(capsys,
     ruta = escribir_plantilla(tmp_path, PLANTILLA[:10])
     with pytest.raises(ErrorPlantilla) as error:
         oficiales = obtener_jugadores(
-            TEMPORADA, datos_dir=datos, cliente=TransfermarktFalso(), esperar=lambda s: None
+            TEMPORADA,
+            bd_url=os.environ["FANTASY_BD_URL"],
+            cliente=TransfermarktFalso(),
+            esperar=lambda s: None,
         )
         cargar_plantilla(ruta, oficiales)
 
@@ -1071,3 +1080,67 @@ def test_con_anthropic_la_clave_devuelta_por_la_api_no_aparece_en_la_salida_de_r
     assert rechaza_la_clave.peticiones, "La recomendación no ha llegado a pedir nada a Anthropic"
     assert resultado.codigo != 0
     assert CLAVE_ANTHROPIC not in resultado.salida + resultado.errores
+
+
+# --- Base de datos que no se puede usar ---------------------------------------------------------
+
+BD_SIN_SERVIDOR = "postgresql+psycopg://fantasy:secreta@localhost:1/fantasy"
+
+
+def lineas_de_error(resultado):
+    return [linea for linea in resultado.errores.splitlines() if linea.startswith("Error:")]
+
+
+@COMANDOS
+def test_sin_migrar_la_base_el_comando_termina_con_error_que_pide_ejecutar_migrar(
+    capsys, tmp_path, quitar_esquema, comando
+):
+    preparar(capsys, comando)
+    quitar_esquema()
+
+    resultado = lanzar(capsys, comando, tmp_path, con=servicios())
+
+    assert resultado.codigo == 1
+    assert any("fantasy-copilot migrar" in linea for linea in lineas_de_error(resultado))
+    assert "Traceback" not in resultado.errores
+
+
+@COMANDOS
+def test_sin_migrar_la_base_el_comando_no_llama_a_transfermarkt_ni_a_openai(
+    capsys, tmp_path, quitar_esquema, comando
+):
+    preparar(capsys, comando)
+    quitar_esquema()
+    registro = Registro()
+
+    lanzar(capsys, comando, tmp_path, con=registro.servicios(anthropic_que_responde()))
+
+    assert [p for p in registro.peticiones if p in ("transfermarkt", "openai")] == []
+
+
+@COMANDOS
+def test_sin_conexion_con_la_base_el_comando_termina_con_error_que_lo_dice(
+    capsys, tmp_path, monkeypatch, comando
+):
+    preparar(capsys, comando)
+    monkeypatch.setenv("FANTASY_BD_URL", BD_SIN_SERVIDOR)
+
+    resultado = lanzar(capsys, comando, tmp_path, con=servicios())
+
+    assert resultado.codigo == 1
+    errores = [linea.lower() for linea in lineas_de_error(resultado)]
+    assert any("conectar" in linea and "base de datos" in linea for linea in errores)
+
+
+@COMANDOS
+def test_sin_conexion_con_la_base_el_comando_no_muestra_la_contrasena_ni_una_traza(
+    capsys, tmp_path, monkeypatch, comando
+):
+    preparar(capsys, comando)
+    monkeypatch.setenv("FANTASY_BD_URL", BD_SIN_SERVIDOR)
+
+    resultado = lanzar(capsys, comando, tmp_path, con=servicios())
+
+    salida = resultado.salida + resultado.errores
+    assert "secreta" not in salida
+    assert "Traceback" not in salida

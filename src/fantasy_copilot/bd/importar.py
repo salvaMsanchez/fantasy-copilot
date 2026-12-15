@@ -4,9 +4,9 @@ from collections import defaultdict
 from datetime import date
 from pathlib import Path
 
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import inspect, text
 
-from fantasy_copilot.bd import SEGUNDOS_PARA_CONECTAR
+from fantasy_copilot.bd import ErrorSinMigrar, crear_motor
 
 CRITERIOS = ("forma_actual", "dinamica_equipo", "calendario_rival", "prediccion_puntos")
 _CARPETA_JORNADA = re.compile(r"j(\d{2})")
@@ -17,14 +17,10 @@ class ErrorImportacion(Exception):
     pass
 
 
-class ErrorSinMigrar(Exception):
-    pass
-
-
 def importar(datos_dir: Path, url: str) -> dict:
     """Guarda en la base los JSON de `datos_dir`, todo o nada. Devuelve cuántas filas de cada."""
     filas = _leer_todo(Path(datos_dir))
-    motor = create_engine(url, connect_args={"connect_timeout": SEGUNDOS_PARA_CONECTAR})
+    motor = crear_motor(url)
     try:
         with motor.begin() as conexion:
             if not inspect(conexion).has_table("alembic_version"):
