@@ -6,6 +6,7 @@ import pytest
 
 from fantasy_copilot.evaluacion import ErrorJornadaSinIngerir, evaluar_recuperacion
 from fantasy_copilot.indice import TOP_K, Indice
+from fantasy_copilot.normalizacion import leer_normalizados
 
 JORNADA = 12
 TEMPORADA = 2026
@@ -45,7 +46,16 @@ class OpenAIFalso:
 
     def _crear(self, *, model, input):
         self.textos.extend(input)
-        return SimpleNamespace(data=[SimpleNamespace(embedding=[1.0, 0.0]) for _ in input])
+        vector = [1.0] + [0.0] * 1535
+        return SimpleNamespace(data=[SimpleNamespace(embedding=vector) for _ in input])
+
+
+def nuevo_indice(cliente=None):
+    return Indice(
+        cliente=cliente or OpenAIFalso(),
+        modelo="modelo-de-prueba",
+        bd_url=os.environ["FANTASY_BD_URL"],
+    )
 
 
 class IndiceElegido:
@@ -57,7 +67,7 @@ class IndiceElegido:
 
     def __init__(self, elegidos):
         self.elegidos = elegidos
-        self._real = Indice(cliente=OpenAIFalso(), modelo="modelo-de-prueba")
+        self._real = nuevo_indice()
 
     def indexar(self, insights):
         self._real.indexar(insights)
@@ -207,19 +217,27 @@ def test_se_pregunta_al_indice_con_el_mismo_texto_que_la_recomendacion():
     guardar_normalizados([insight(PEDRI, "pedri1")])
     openai_falso = OpenAIFalso()
 
-    evaluar([PEDRI], Indice(cliente=openai_falso, modelo="modelo-de-prueba"))
+    evaluar([PEDRI], nuevo_indice(openai_falso))
 
     assert "¿Qué dicen los expertos sobre Pedri en fantasy football?" in openai_falso.textos
 
 
 def test_solo_se_recuperan_insights_de_la_jornada_y_temporada_evaluadas():
-    guardar_normalizados([insight(PEDRI, "pedri1")])
-    indice = Indice(cliente=OpenAIFalso(), modelo="modelo-de-prueba")
-    indice.indexar(
+    guardar_normalizados(
         [
+            insight(PEDRI, "pedri1"),
             insight(PEDRI, "otra_jornada", jornada=JORNADA + 1),
-            insight(PEDRI, "otra_temporada", temporada=TEMPORADA - 1),
         ]
+    )
+    oficiales = [{**PEDRI, "id": PEDRI["jugador_id"]}]
+    en_base.guardar_jugadores(os.environ["FANTASY_BD_URL"], TEMPORADA - 1, oficiales)
+    en_base.guardar_insights(
+        os.environ["FANTASY_BD_URL"], [insight(PEDRI, "otra_temporada", temporada=TEMPORADA - 1)]
+    )
+    indice = nuevo_indice()
+    indice.indexar(
+        leer_normalizados(os.environ["FANTASY_BD_URL"], JORNADA + 1, TEMPORADA)
+        + leer_normalizados(os.environ["FANTASY_BD_URL"], JORNADA, TEMPORADA - 1)
     )
 
     resultado = evaluar([PEDRI], indice)
@@ -238,7 +256,7 @@ def test_solo_cuentan_los_insights_normalizados_de_la_jornada_evaluada():
 def test_se_recuperan_como_mucho_10_insights_por_jugador():
     guardar_normalizados([insight(PEDRI, f"pedri{n:02d}") for n in range(12)])
 
-    resultado = evaluar([PEDRI], Indice(cliente=OpenAIFalso(), modelo="modelo-de-prueba"))
+    resultado = evaluar([PEDRI], nuevo_indice())
 
     assert del_jugador(resultado, PEDRI)["cobertura"] == pytest.approx(10 / 12)
 

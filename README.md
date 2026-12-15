@@ -16,7 +16,7 @@ flowchart TD
     T --> I[Insights]
     I --> N[Nombres resueltos]
     J --> N
-    N --> IX[(Índice ChromaDB)]
+    N --> IX[(Postgres con pgvector)]
     P[Tu plantilla] --> PV[Plantilla validada]
     J --> PV
     PV --> A[Agente]
@@ -184,7 +184,7 @@ Los tests de base de datos usan `FANTASY_BD_TESTS_URL` y nunca `FANTASY_BD_URL`,
 - Python · argparse
 - Anthropic: API de mensajes con salida estructurada y herramientas
 - OpenAI: chat completions con salida estructurada y herramientas, embeddings
-- ChromaDB, en memoria
+- Postgres con pgvector · SQLAlchemy · Alembic
 - YouTube Data API v3 (`google-api-python-client`) · `youtube-transcript-api` · Webshare
 - Transfermarkt (`requests` y Beautiful Soup) · RapidFuzz
 

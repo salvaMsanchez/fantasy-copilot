@@ -1,8 +1,10 @@
 import hashlib
 import json
-import uuid
 
-import chromadb
+from sqlalchemy import text
+
+from fantasy_copilot.bd import crear_motor
+from fantasy_copilot.normalizacion import normalizado_de_fila
 
 TOP_K = 10
 TEXTOS_POR_LOTE = 100
@@ -18,14 +20,23 @@ class ErrorInsightNoNormalizado(Exception):
     pass
 
 
+_NORMALIZADOS = (
+    "SELECT i.*, v.canal, v.titulo, v.fecha, v.url, v.temporada, v.jornada, "
+    "j.nombre, j.equipo, j.posicion FROM insight i "
+    "JOIN video v USING (video_id) "
+    "JOIN jugador j ON j.temporada = v.temporada AND j.id = i.jugador_id "
+    "WHERE v.temporada = :temporada AND v.jornada = :jornada"
+)
+
+
 class Indice:
-    def __init__(self, *, cliente, modelo: str) -> None:
+    """Índice de los insights normalizados sobre la tabla `insight`: el embedding de cada uno se
+    guarda con su modelo y solo se pide a OpenAI si falta o es de otro modelo."""
+
+    def __init__(self, *, cliente, modelo: str, bd_url: str) -> None:
         self._cliente = cliente
         self._modelo = modelo
-        self._coleccion = chromadb.EphemeralClient().create_collection(
-            name=f"insights-{uuid.uuid4().hex}",
-            configuration={"hnsw": {"space": "cosine"}},
-        )
+        self._bd_url = bd_url
 
     def indexar(self, insights: list[dict]) -> None:
         sin_normalizar = [insight for insight in insights if not insight.get("jugador_id")]
@@ -34,35 +45,86 @@ class Indice:
                 f"{len(sin_normalizar)} insights no tienen jugador_id: "
                 "solo se indexan insights normalizados"
             )
-        por_id = {identificador(insight): insight for insight in insights}
-        if not por_id:
-            return
-        textos = [_texto(insight) for insight in por_id.values()]
-        self._coleccion.upsert(
-            ids=list(por_id),
-            documents=textos,
-            embeddings=self._embeddings(textos),
-            metadatas=[_metadatos(insight) for insight in por_id.values()],
-        )
+        pedidos = {identificador(insight): insight for insight in insights}
+        jornadas = {
+            (int(insight["fuente"]["temporada"]), int(insight["fuente"]["jornada"]))
+            for insight in insights
+        }
+        motor = crear_motor(self._bd_url)
+        try:
+            with motor.begin() as conexion:
+                pendientes = {}
+                for temporada, jornada in sorted(jornadas):
+                    filas = conexion.execute(
+                        text(_NORMALIZADOS + " ORDER BY i.id"),
+                        {"temporada": temporada, "jornada": jornada},
+                    ).mappings()
+                    for fila in filas:
+                        clave = identificador(normalizado_de_fila(fila))
+                        actual = fila["embedding"] is not None
+                        if clave in pedidos and not (
+                            actual and fila["modelo_embedding"] == self._modelo
+                        ):
+                            pendientes.setdefault(clave, []).append(fila["id"])
+                if not pendientes:
+                    return
+                textos = [_texto(pedidos[clave]) for clave in pendientes]
+                vectores = self._embeddings(textos)
+                conexion.execute(
+                    text(
+                        "UPDATE insight SET embedding = CAST(:embedding AS vector), "
+                        "modelo_embedding = :modelo WHERE id = ANY(:ids)"
+                    ),
+                    [
+                        {"embedding": _vector(vector), "modelo": self._modelo, "ids": ids}
+                        for ids, vector in zip(pendientes.values(), vectores, strict=True)
+                    ],
+                )
+        finally:
+            motor.dispose()
 
     def consultar(
         self, pregunta: str, *, jornada: int, temporada: int, top_k: int = TOP_K
     ) -> list[dict]:
-        resultados = self._coleccion.query(
-            query_embeddings=self._embeddings([pregunta]),
-            n_results=top_k,
-            where={"$and": [{"jornada": jornada}, {"temporada": temporada}]},
-        )
-        return [
-            {"id": id_, "texto": texto, "metadatos": metadatos, "distancia": distancia}
-            for id_, texto, metadatos, distancia in zip(
-                resultados["ids"][0],
-                resultados["documents"][0],
-                resultados["metadatas"][0],
-                resultados["distances"][0],
-                strict=True,
-            )
-        ]
+        (vector,) = self._embeddings([pregunta])
+        motor = crear_motor(self._bd_url)
+        try:
+            with motor.connect() as conexion:
+                filas = conexion.execute(
+                    text(
+                        "SELECT * FROM (SELECT sub.*, "
+                        "sub.embedding <=> CAST(:pregunta AS vector) AS distancia "
+                        f"FROM ({_NORMALIZADOS} AND i.embedding IS NOT NULL "
+                        "AND i.modelo_embedding = :modelo) sub) con_distancia "
+                        "ORDER BY distancia, id LIMIT :limite"
+                    ),
+                    {
+                        "temporada": temporada,
+                        "jornada": jornada,
+                        "modelo": self._modelo,
+                        "pregunta": _vector(vector),
+                        # Dos filas iguales son un solo insight, como antes en el índice.
+                        "limite": top_k * 2,
+                    },
+                ).mappings()
+                resultados, vistos = [], set()
+                for fila in filas:
+                    insight = normalizado_de_fila(fila)
+                    clave = identificador(insight)
+                    if clave in vistos:
+                        continue
+                    vistos.add(clave)
+                    resultados.append(
+                        {
+                            "id": clave,
+                            "texto": _texto(insight),
+                            "metadatos": _metadatos(insight),
+                            "distancia": float(fila["distancia"]),
+                        }
+                    )
+                return resultados[:top_k]
+        finally:
+            motor.dispose()
 
     def _embeddings(self, textos: list[str]) -> list[list[float]]:
         vectores = []
@@ -72,6 +134,10 @@ class Indice:
             )
             vectores.extend(dato.embedding for dato in respuesta.data)
         return vectores
+
+
+def _vector(valores: list[float]) -> str:
+    return "[" + ",".join(repr(float(valor)) for valor in valores) + "]"
 
 
 def identificador(insight: dict) -> str:

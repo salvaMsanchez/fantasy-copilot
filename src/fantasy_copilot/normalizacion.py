@@ -303,12 +303,12 @@ def leer_normalizados(bd_url: str, jornada: int, temporada: int) -> list[dict]:
                 ),
                 {"temporada": temporada, "jornada": jornada},
             ).mappings()
-            return [_normalizado_de_fila(fila) for fila in filas]
+            return [normalizado_de_fila(fila) for fila in filas]
     finally:
         motor.dispose()
 
 
-def _normalizado_de_fila(fila) -> dict:
+def normalizado_de_fila(fila) -> dict:
     fuente = {campo: fila[campo] for campo in CAMPOS_VIDEO}
     fuente["fecha"] = fila["fecha"].isoformat() if fila["fecha"] else None
     return {
