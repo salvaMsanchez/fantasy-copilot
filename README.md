@@ -30,6 +30,7 @@ flowchart TD
 - Clave de [Anthropic](https://platform.claude.com), que se crea en la Console, en *API Keys* (no hace falta con el proveedor `openai`).
 - Clave de [OpenAI](https://platform.openai.com), siempre: los embeddings del índice son de OpenAI.
 - Clave de [YouTube Data API v3](https://console.cloud.google.com), de Google Cloud.
+- Un motor de contenedores con `docker compose`, para la base de datos: Docker Desktop, o [Colima](https://github.com/abiosoft/colima) en macOS.
 - Opcional: proxy residencial de [Webshare](https://www.webshare.io), si YouTube bloquea la descarga de transcripciones desde tu IP.
 
 ## Instalación
@@ -44,6 +45,18 @@ cp .env.example .env
 ```
 
 Después, rellena las claves en `.env`. Las claves van solo en `.env` o en el entorno, nunca en un archivo versionado: `.env` está en `.gitignore`, y el CI falla si algún archivo del repositorio contiene algo con forma de clave de Anthropic (`sk-ant-…`) u OpenAI (`sk-proj-…`).
+
+## Base de datos
+
+Postgres con pgvector corre en un contenedor. Desde la raíz del repositorio:
+
+```bash
+colima start          # solo con Colima, antes de cualquier comando de docker
+docker compose up -d  # levanta Postgres en localhost:5432
+docker compose down   # lo para y conserva los datos
+```
+
+Crea dos bases, `fantasy` (de trabajo) y `fantasy_tests` (solo para los tests), con el usuario `fantasy` y la contraseña `fantasy`, que son credenciales de desarrollo. Los datos se guardan en un volumen y sobreviven a `docker compose down`. `docker compose down -v` borra el volumen, y al volver a levantarla las dos bases se crean vacías.
 
 ## Variables de entorno
 
