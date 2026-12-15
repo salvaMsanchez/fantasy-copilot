@@ -1,0 +1,20 @@
+services:
+  bd:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: fantasy
+      POSTGRES_PASSWORD: fantasy
+      POSTGRES_DB: fantasy
+    ports:
+      - "5432:5432"
+    volumes:
+      - datos_bd:/var/lib/postgresql/data
+      - ./docker/postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U fantasy -d fantasy_tests"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+volumes:
+  datos_bd:

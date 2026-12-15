@@ -17,6 +17,20 @@ jobs:
   comprobaciones:
     name: Linter y tests
     runs-on: ubuntu-latest
+    services:
+      bd:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: fantasy
+          POSTGRES_PASSWORD: fantasy
+          POSTGRES_DB: fantasy_tests
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U fantasy -d fantasy_tests"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -31,4 +45,6 @@ jobs:
       - name: Formato
         run: ruff format --check .
       - name: Tests
+        env:
+          FANTASY_BD_TESTS_URL: postgresql+psycopg://fantasy:fantasy@localhost:5432/fantasy_tests
         run: pytest
