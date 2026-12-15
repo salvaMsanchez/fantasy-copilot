@@ -284,7 +284,7 @@ def _migrar() -> None:
 
 
 def _importar() -> None:
-    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.exc import IntegrityError, OperationalError
 
     from fantasy_copilot.bd.importar import ErrorImportacion, ErrorSinMigrar, importar
 
@@ -295,6 +295,11 @@ def _importar() -> None:
         raise _ErrorComando(str(error)) from None
     except OperationalError:
         raise _ErrorComando("No se puede conectar con la base de datos") from None
+    except IntegrityError as error:
+        raise _ErrorComando(
+            "Los ficheros no cuadran entre sí y no se ha importado nada: "
+            + str(error.orig).splitlines()[0]
+        ) from None
     print("Importado: " + ", ".join(f"{n} {tabla}" for tabla, n in cifras.items()))
 
 
