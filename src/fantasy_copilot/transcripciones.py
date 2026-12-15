@@ -1,10 +1,12 @@
 import json
 import re
-from pathlib import Path
+from datetime import date
 
+from sqlalchemy import text
 from youtube_transcript_api import NoTranscriptFound, YouTubeTranscriptApi
 from youtube_transcript_api.proxies import WebshareProxyConfig
 
+from fantasy_copilot.bd import crear_motor
 from fantasy_copilot.configuracion import Proxy
 
 IDIOMA = "es"
@@ -59,12 +61,12 @@ def _parecido(unas: set, otras: set) -> float:
 def obtener_transcripciones(
     videos: list[dict],
     *,
-    datos_dir: Path,
+    bd_url: str,
     proxy: Proxy | None = None,
     crear_cliente=YouTubeTranscriptApi,
 ) -> list[dict]:
-    directorio = Path(datos_dir) / "transcripciones"
-    directorio.mkdir(parents=True, exist_ok=True)
+    """Reutiliza las transcripciones `ok` de la base y pide las demás, guardando cada una al
+    obtenerla para que una ingesta detenida no tenga que volver a pedirla."""
     proxy_config = None
     if proxy is not None:
         proxy_config = WebshareProxyConfig(
@@ -72,29 +74,78 @@ def obtener_transcripciones(
         )
     cliente = crear_cliente(proxy_config=proxy_config)
 
-    transcripciones = []
-    for video in videos:
-        fichero = directorio / f"{video['video_id']}.json"
-        transcripcion = _leer_descargada(fichero)
-        if transcripcion is None:
-            transcripcion = {**video, **_descargar(cliente, video["video_id"], proxy)}
-            fichero.write_text(
-                json.dumps(transcripcion, ensure_ascii=False, indent=2), encoding="utf-8"
-            )
-        transcripciones.append(transcripcion)
-    return transcripciones
-
-
-def _leer_descargada(fichero: Path) -> dict | None:
-    if not fichero.exists():
-        return None
+    motor = crear_motor(bd_url)
     try:
-        guardada = json.loads(fichero.read_text(encoding="utf-8"))
-    except ValueError:
-        return None
-    if not isinstance(guardada, dict) or guardada.get("estado") != "ok":
-        return None
-    return guardada
+        transcripciones = []
+        for video in videos:
+            with motor.begin() as conexion:
+                _guardar_video(conexion, video)
+                guardada = _leer_ok(conexion, video["video_id"])
+            if guardada is None:
+                guardada = _descargar(cliente, video["video_id"], proxy)
+                with motor.begin() as conexion:
+                    _guardar_transcripcion(conexion, video["video_id"], guardada)
+            transcripciones.append({**video, **guardada})
+        return transcripciones
+    finally:
+        motor.dispose()
+
+
+def _guardar_video(conexion, video: dict) -> None:
+    conexion.execute(
+        text(
+            "INSERT INTO jornada (temporada, numero) VALUES (:temporada, :jornada) "
+            "ON CONFLICT DO NOTHING"
+        ),
+        video,
+    )
+    conexion.execute(
+        text(
+            "INSERT INTO video (video_id, canal, titulo, fecha, url, temporada, jornada) "
+            "VALUES (:video_id, :canal, :titulo, :fecha, :url, :temporada, :jornada) "
+            "ON CONFLICT (video_id) DO UPDATE SET canal = EXCLUDED.canal, "
+            "titulo = EXCLUDED.titulo, fecha = EXCLUDED.fecha, url = EXCLUDED.url, "
+            "temporada = EXCLUDED.temporada, jornada = EXCLUDED.jornada"
+        ),
+        {
+            **video,
+            "fecha": date.fromisoformat(video["fecha"]) if video.get("fecha") else None,
+            "url": video.get("url"),
+        },
+    )
+
+
+def _leer_ok(conexion, video_id: str) -> dict | None:
+    fila = (
+        conexion.execute(
+            text(
+                "SELECT estado, motivo, transcripcion_cruda, fragmentos FROM transcripcion "
+                "WHERE video_id = :video_id AND estado = 'ok'"
+            ),
+            {"video_id": video_id},
+        )
+        .mappings()
+        .first()
+    )
+    return dict(fila) if fila else None
+
+
+def _guardar_transcripcion(conexion, video_id: str, transcripcion: dict) -> None:
+    conexion.execute(
+        text(
+            "INSERT INTO transcripcion (video_id, estado, motivo, transcripcion_cruda, fragmentos) "
+            "VALUES (:video_id, :estado, :motivo, :transcripcion_cruda, "
+            "CAST(:fragmentos AS jsonb)) "
+            "ON CONFLICT (video_id) DO UPDATE SET estado = EXCLUDED.estado, "
+            "motivo = EXCLUDED.motivo, transcripcion_cruda = EXCLUDED.transcripcion_cruda, "
+            "fragmentos = EXCLUDED.fragmentos"
+        ),
+        {
+            **transcripcion,
+            "video_id": video_id,
+            "fragmentos": json.dumps(transcripcion["fragmentos"], ensure_ascii=False),
+        },
+    )
 
 
 def _descargar(cliente, video_id: str, proxy: Proxy | None) -> dict:
