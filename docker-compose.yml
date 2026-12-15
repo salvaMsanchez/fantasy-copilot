@@ -11,7 +11,7 @@ services:
       - datos_bd:/var/lib/postgresql/data
       - ./docker/postgres:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U fantasy -d fantasy_tests"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U fantasy -d fantasy_tests"]
       interval: 2s
       timeout: 5s
       retries: 15
