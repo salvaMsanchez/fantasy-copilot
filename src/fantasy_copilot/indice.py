@@ -4,7 +4,7 @@ import json
 from sqlalchemy import text
 
 from fantasy_copilot.bd import crear_motor
-from fantasy_copilot.normalizacion import normalizado_de_fila
+from fantasy_copilot.normalizacion import NORMALIZADOS_DE_LA_JORNADA, normalizado_de_fila
 
 TOP_K = 10
 TEXTOS_POR_LOTE = 100
@@ -18,15 +18,6 @@ CRITERIOS = (
 
 class ErrorInsightNoNormalizado(Exception):
     pass
-
-
-_NORMALIZADOS = (
-    "SELECT i.*, v.canal, v.titulo, v.fecha, v.url, v.temporada, v.jornada, "
-    "j.nombre, j.equipo, j.posicion FROM insight i "
-    "JOIN video v USING (video_id) "
-    "JOIN jugador j ON j.temporada = v.temporada AND j.id = i.jugador_id "
-    "WHERE v.temporada = :temporada AND v.jornada = :jornada"
-)
 
 
 class Indice:
@@ -56,7 +47,7 @@ class Indice:
                 pendientes = {}
                 for temporada, jornada in sorted(jornadas):
                     filas = conexion.execute(
-                        text(_NORMALIZADOS + " ORDER BY i.id"),
+                        text(NORMALIZADOS_DE_LA_JORNADA + " ORDER BY i.id"),
                         {"temporada": temporada, "jornada": jornada},
                     ).mappings()
                     for fila in filas:
@@ -94,7 +85,7 @@ class Indice:
                     text(
                         "SELECT * FROM (SELECT sub.*, "
                         "sub.embedding <=> CAST(:pregunta AS vector) AS distancia "
-                        f"FROM ({_NORMALIZADOS} AND i.embedding IS NOT NULL "
+                        f"FROM ({NORMALIZADOS_DE_LA_JORNADA} AND i.embedding IS NOT NULL "
                         "AND i.modelo_embedding = :modelo) sub) con_distancia "
                         "ORDER BY distancia, id LIMIT :limite"
                     ),
