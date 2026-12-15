@@ -315,7 +315,8 @@ class OpenAIFalso:
         if self.fallar:
             raise openai.OpenAIError("fallo de conexión")
         textos = [input] if isinstance(input, str) else list(input)
-        return SimpleNamespace(data=[SimpleNamespace(embedding=[1.0, 0.0, 0.0]) for _ in textos])
+        vector = [1.0] + [0.0] * 1535
+        return SimpleNamespace(data=[SimpleNamespace(embedding=vector) for _ in textos])
 
     def _crear(self, **peticion):
         if self.fallar:
@@ -1490,3 +1491,15 @@ def test_recomendar_una_jornada_sin_insights_con_jugador_no_hace_ninguna_peticio
     recomendar_j8(capsys, tmp_path, cliente)
 
     assert cliente.peticiones == 0
+
+
+def test_un_segundo_recomendar_de_la_jornada_no_pide_los_embeddings_de_sus_insights(
+    capsys, tmp_path
+):
+    guardar_en_base(insight_de_raphinha(RAZON_J8, J8))
+    recomendar_j8(capsys, tmp_path, OpenAIQueCuenta())
+    segundo = OpenAIQueCuenta()
+
+    recomendar_j8(capsys, tmp_path, segundo)
+
+    assert [t for t in segundo.vectorizados if RAZON_J8 in t] == []

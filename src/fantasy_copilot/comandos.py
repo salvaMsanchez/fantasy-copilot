@@ -250,7 +250,9 @@ def _recomendar(jornada: int, temporada: int, ruta_plantilla: Path, servicios: S
     )
     plantilla = cargar_plantilla(ruta_plantilla, jugadores)
 
-    indice = Indice(cliente=openai, modelo=configuracion.modelo_embeddings)
+    indice = Indice(
+        cliente=openai, modelo=configuracion.modelo_embeddings, bd_url=configuracion.bd_url
+    )
     indice.indexar(normalizados)
     recomendacion = recomendar_once(
         plantilla,
@@ -425,7 +427,9 @@ def _evaluar_caso(caso, datos_dir, configuracion, clientes, juez, servicios) -> 
         print(f"Aviso: {aviso}", file=sys.stderr)
         return {**evaluado, "aviso": motivo}
 
-    indice = Indice(cliente=openai, modelo=configuracion.modelo_embeddings)
+    indice = Indice(
+        cliente=openai, modelo=configuracion.modelo_embeddings, bd_url=configuracion.bd_url
+    )
     try:
         recuperacion = evaluar_recuperacion(
             plantilla,

@@ -31,9 +31,6 @@ venv/
 # Plantilla personal del usuario
 /plantilla.json
 
-# ChromaDB
-chroma_db/
-
 # IDEs
 .vscode/
 .idea/

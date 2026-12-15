@@ -288,27 +288,30 @@ class _Decisiones:
             )
 
 
+NORMALIZADOS_DE_LA_JORNADA = (
+    "SELECT i.*, v.canal, v.titulo, v.fecha, v.url, v.temporada, v.jornada, "
+    "j.nombre, j.equipo, j.posicion FROM insight i "
+    "JOIN video v USING (video_id) "
+    "JOIN jugador j ON j.temporada = v.temporada AND j.id = i.jugador_id "
+    "WHERE v.temporada = :temporada AND v.jornada = :jornada"
+)
+
+
 def leer_normalizados(bd_url: str, jornada: int, temporada: int) -> list[dict]:
     """Los insights de la jornada que tienen jugador, con la forma que da `normalizar_insights`."""
     motor = crear_motor(bd_url)
     try:
         with motor.connect() as conexion:
             filas = conexion.execute(
-                text(
-                    "SELECT i.*, v.canal, v.titulo, v.fecha, v.url, v.temporada, v.jornada, "
-                    "j.nombre, j.equipo, j.posicion FROM insight i "
-                    "JOIN video v USING (video_id) "
-                    "JOIN jugador j ON j.temporada = v.temporada AND j.id = i.jugador_id "
-                    "WHERE v.temporada = :temporada AND v.jornada = :jornada ORDER BY i.id"
-                ),
+                text(NORMALIZADOS_DE_LA_JORNADA + " ORDER BY i.id"),
                 {"temporada": temporada, "jornada": jornada},
             ).mappings()
-            return [_normalizado_de_fila(fila) for fila in filas]
+            return [normalizado_de_fila(fila) for fila in filas]
     finally:
         motor.dispose()
 
 
-def _normalizado_de_fila(fila) -> dict:
+def normalizado_de_fila(fila) -> dict:
     fuente = {campo: fila[campo] for campo in CAMPOS_VIDEO}
     fuente["fecha"] = fila["fecha"].isoformat() if fila["fecha"] else None
     return {

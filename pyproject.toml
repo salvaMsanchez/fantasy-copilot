@@ -12,7 +12,6 @@ dependencies = [
     "alembic>=1.13",
     "anthropic>=2.21",
     "beautifulsoup4>=4.12",
-    "chromadb>=1.0",
     "google-api-python-client>=2.0",
     "openai>=1.45",
     "psycopg[binary]>=3.2",

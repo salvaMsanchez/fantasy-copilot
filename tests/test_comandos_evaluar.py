@@ -456,10 +456,12 @@ def _respuesta(contenido):
 
 def _vector(texto):
     if "Pedri" in texto:
-        return [1.0, 0.0, 0.0]
-    if "Raphinha" in texto:
-        return [0.0, 1.0, 0.0]
-    return [0.0, 0.0, 1.0]
+        eje = 0
+    elif "Raphinha" in texto:
+        eje = 1
+    else:
+        eje = 2
+    return [1.0 if n == eje else 0.0 for n in range(1536)]
 
 
 class OpenAIFalso:
