@@ -1,17 +1,21 @@
+import contextlib
 import json
 import os
 import random
 import re
+import shutil
 import string
 import subprocess
 import sys
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 
 import anthropic_falso as falso
 import openai
 import pytest
+from sqlalchemy import text
 from youtube_transcript_api import TranscriptsDisabled
 
 from fantasy_copilot.comandos import Servicios, main
@@ -1144,3 +1148,187 @@ def test_sin_conexion_con_la_base_el_comando_no_muestra_la_contrasena_ni_una_tra
     salida = resultado.salida + resultado.errores
     assert "secreta" not in salida
     assert "Traceback" not in salida
+
+
+# --- Vídeos y transcripciones en la base ---------------------------------------------------------
+
+V1 = video("v1", "J8 onces probables", "2026-10-07")
+V2 = video("v2", "Jornada 8: chollos y descartes", "2026-10-08")
+FRAGMENTOS_V1 = [
+    Fragmento(f"marcadoruno {' '.join(palabras('v1', 60))}", 0.0, 30.0),
+    Fragmento(" ".join(palabras("v1-final", 60)), 30.0, 45.5),
+]
+
+
+class TranscripcionesContadas(TranscripcionesFalsas):
+    """Como `TranscripcionesFalsas`, y anota cada vídeo cuya transcripción se pide."""
+
+    def __init__(self, respuestas=None):
+        super().__init__({"v1": FRAGMENTOS_V1} if respuestas is None else respuestas)
+        self.pedidas = []
+
+    def fetch(self, video_id, **parametros):
+        self.pedidas.append(video_id)
+        return super().fetch(video_id, **parametros)
+
+
+class OpenAIQueSeDetiene(OpenAIFalso):
+    """La ingesta se interrumpe al pedir la primera extracción de insights."""
+
+    def _extraer(self, enviado):
+        raise KeyboardInterrupt
+
+
+def ingesta_v1_v2(capsys, transcripciones=None, cliente=None):
+    """Ingesta de la jornada 8: `v1` en carrasco y `v2` en jornada_perfecta."""
+    youtube = YouTubeFalso([V1], por_canal={JORNADA_PERFECTA: [V2]})
+    con = servicios(
+        youtube=youtube,
+        transcripciones=transcripciones or TranscripcionesContadas(),
+        cliente_openai=cliente,
+    )
+    return ingesta(capsys, jornada=J8, con=con)
+
+
+def ingesta_detenida(capsys):
+    with contextlib.suppress(KeyboardInterrupt):
+        ingesta_v1_v2(capsys, cliente=OpenAIQueSeDetiene())
+
+
+def consultar(base, sql):
+    with base.connect() as conexion:
+        return [dict(fila) for fila in conexion.execute(text(sql)).mappings()]
+
+
+def test_la_ingesta_guarda_en_la_base_cada_video_encontrado_con_su_jornada(capsys, base):
+    ingesta_v1_v2(capsys)
+
+    assert consultar(
+        base,
+        "SELECT video_id, canal, titulo, fecha, url, jornada, temporada FROM video"
+        " ORDER BY video_id",
+    ) == [
+        {
+            "video_id": "v1",
+            "canal": "carrasco",
+            "titulo": "J8 onces probables",
+            "fecha": date(2026, 10, 7),
+            "url": "https://youtube.com/watch?v=v1",
+            "jornada": J8,
+            "temporada": TEMPORADA,
+        },
+        {
+            "video_id": "v2",
+            "canal": "jornada_perfecta",
+            "titulo": "Jornada 8: chollos y descartes",
+            "fecha": date(2026, 10, 8),
+            "url": "https://youtube.com/watch?v=v2",
+            "jornada": J8,
+            "temporada": TEMPORADA,
+        },
+    ]
+
+
+def test_la_ingesta_guarda_en_la_base_la_transcripcion_de_cada_video_con_su_estado(capsys, base):
+    ingesta_v1_v2(capsys)
+
+    guardadas = consultar(
+        base,
+        "SELECT video_id, estado, transcripcion_cruda, fragmentos FROM transcripcion"
+        " ORDER BY video_id",
+    )
+    assert guardadas == [
+        {
+            "video_id": "v1",
+            "estado": "ok",
+            "transcripcion_cruda": " ".join(f.text for f in FRAGMENTOS_V1),
+            "fragmentos": [
+                {"texto": f.text, "inicio": f.start, "duracion": f.duration} for f in FRAGMENTOS_V1
+            ],
+        },
+        {
+            "video_id": "v2",
+            "estado": "no_disponible",
+            "transcripcion_cruda": None,
+            "fragmentos": [],
+        },
+    ]
+
+
+def test_tras_la_ingesta_no_queda_ningun_fichero_de_transcripciones(capsys, datos):
+    ingesta_v1_v2(capsys)
+
+    carpeta = datos / "transcripciones"
+    assert not carpeta.exists() or list(carpeta.iterdir()) == []
+
+
+def test_un_fichero_de_transcripcion_ok_con_la_base_vacia_no_evita_pedir_la_transcripcion(
+    capsys, datos
+):
+    guardada = {
+        "canal": "carrasco",
+        "video_id": "v1",
+        "titulo": "J8 onces probables",
+        "fecha": "2026-10-07",
+        "jornada": J8,
+        "temporada": TEMPORADA,
+        "url": "https://youtube.com/watch?v=v1",
+        "estado": "ok",
+        "motivo": None,
+        "transcripcion_cruda": "marcadoruno texto guardado en un fichero",
+        "fragmentos": [
+            {"texto": "marcadoruno texto guardado en un fichero", "inicio": 0.0, "duracion": 5.0}
+        ],
+    }
+    (datos / "transcripciones").mkdir(parents=True)
+    (datos / "transcripciones" / "v1.json").write_text(json.dumps(guardada), encoding="utf-8")
+    transcripciones = TranscripcionesContadas()
+
+    ingesta_v1_v2(capsys, transcripciones=transcripciones)
+
+    assert "v1" in transcripciones.pedidas
+
+
+def test_si_la_ingesta_se_detiene_al_extraer_la_transcripcion_obtenida_queda_en_la_base(
+    capsys, base
+):
+    ingesta_detenida(capsys)
+
+    assert consultar(base, "SELECT estado FROM transcripcion WHERE video_id = 'v1'") == [
+        {"estado": "ok"}
+    ]
+
+
+def test_tras_detenerse_la_ingesta_la_siguiente_no_vuelve_a_pedir_la_transcripcion_obtenida(
+    capsys, datos
+):
+    ingesta_detenida(capsys)
+    # Lo reutilizado ha de venir de la base: sin esto, una copia en fichero bastaría.
+    shutil.rmtree(datos / "transcripciones", ignore_errors=True)
+    transcripciones = TranscripcionesContadas()
+
+    ingesta_v1_v2(capsys, transcripciones=transcripciones)
+
+    assert transcripciones.pedidas == ["v2"]
+
+
+def test_una_segunda_ingesta_da_las_mismas_cifras_de_videos_y_transcripciones_en_el_resumen(
+    capsys,
+):
+    copia = video("copia08", "PODCAST J8 📱", "2026-10-09")
+    youtube = YouTubeFalso([V1], por_canal={JORNADA_PERFECTA: [V2, PODCAST_J8, copia]})
+    respuestas = {
+        "v1": FRAGMENTOS_V1,
+        "podcast0710": hablado(CONTENIDO),
+        "copia08": hablado(CONTENIDO),
+    }
+
+    def lanzar_ingesta():
+        con = servicios(youtube=youtube, transcripciones=TranscripcionesFalsas(respuestas))
+        salida = ingesta(capsys, jornada=J8, con=con).salida
+        etiquetas = ("vídeo", "obtenida", "no disponible")
+        return [cifra(salida, e) for e in etiquetas], linea_tras_no_disponibles(salida)
+
+    primera = lanzar_ingesta()
+
+    assert lanzar_ingesta() == primera == ([4, 3, 1], "Transcripciones duplicadas: 1")

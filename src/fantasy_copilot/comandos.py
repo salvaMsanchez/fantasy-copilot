@@ -196,7 +196,7 @@ def _ingesta(jornada: int, temporada: int, servicios: Servicios) -> None:
         raise _ErrorComando(f"No hay vídeos de la jornada {jornada} de la temporada {temporada}")
     transcripciones = obtener_transcripciones(
         videos,
-        datos_dir=datos_dir,
+        bd_url=configuracion.bd_url,
         proxy=configuracion.proxy,
         crear_cliente=servicios.transcripciones,
     )
