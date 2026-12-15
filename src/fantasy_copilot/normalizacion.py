@@ -1,14 +1,17 @@
 import json
-from pathlib import Path
 
 from rapidfuzz import fuzz, process
+from sqlalchemy import text
 
+from fantasy_copilot.bd import crear_motor
+from fantasy_copilot.insights import CRITERIOS
 from fantasy_copilot.proveedores import (
     ERRORES_API,
     herramientas_anthropic,
     pedir_anthropic,
     texto_anthropic,
 )
+from fantasy_copilot.textos import CAMPOS_VIDEO
 
 MEDIDAS = (
     fuzz.WRatio,
@@ -112,10 +115,6 @@ parcial de una sola palabra no basta.
 Es mejor eliminar un nombre que resolverlo mal."""
 
 
-class ErrorDecisionesGuardadas(Exception):
-    pass
-
-
 class _ResolucionFallida(Exception):
     def __init__(self, motivo: str) -> None:
         super().__init__(motivo)
@@ -128,22 +127,29 @@ def normalizar_insights(
     *,
     jornada: int,
     temporada: int,
-    datos_dir: Path,
+    bd_url: str,
     modelo: str,
     cliente,
     proveedor: str = "openai",
 ) -> dict:
-    directorio = Path(datos_dir) / str(temporada) / f"j{jornada:02d}"
-    fichero_normalizados = directorio / "insights_normalizados.json"
-    fichero_eliminados = directorio / "nombres_eliminados.json"
-    decisiones = {
-        insight.get("nombre_transcrito"): insight.get("jugador_id")
-        for insight in _leer_guardado(fichero_normalizados)
-    }
-    for eliminado in _leer_guardado(fichero_eliminados):
-        if eliminado.get("motivo") == "sin_coincidencia":
-            decisiones[eliminado.get("nombre")] = None
+    """Resuelve cada nombre de la jornada y guarda la decisión en la base en cuanto la toma: el
+    jugador en los insights de ese nombre, o el nombre en `nombre_eliminado`."""
+    motor = crear_motor(bd_url)
+    try:
+        return _normalizar(
+            insights,
+            jugadores,
+            _Decisiones(motor, jornada, temporada, insights),
+            modelo=modelo,
+            cliente=cliente,
+            proveedor=proveedor,
+        )
+    finally:
+        motor.dispose()
 
+
+def _normalizar(insights, jugadores, guardadas, *, modelo, cliente, proveedor) -> dict:
+    decisiones = guardadas.leer()
     por_id = {jugador["id"]: jugador for jugador in jugadores}
     citas = {}
     for insight in insights:
@@ -151,7 +157,6 @@ def normalizar_insights(
 
     resueltos = {}
     eliminados = {}
-    pendientes = []
     for nombre, cita in citas.items():
         decidido = decisiones.get(nombre, "")
         if decidido is None:
@@ -159,63 +164,166 @@ def normalizar_insights(
         elif decidido in por_id:
             resueltos[nombre] = por_id[decidido]
         else:
-            pendientes.append(nombre)
-
-    def guardar() -> dict:
-        normalizados = [
-            {
-                **insight,
-                "jugador": resueltos[insight["jugador"]]["nombre"],
-                "jugador_id": resueltos[insight["jugador"]]["id"],
-                "equipo": resueltos[insight["jugador"]]["equipo"],
-                "posicion": resueltos[insight["jugador"]]["posicion"],
-                "nombre_transcrito": insight["jugador"],
-            }
-            for insight in insights
-            if insight["jugador"] in resueltos
-        ]
-        descartados = [eliminados[nombre] for nombre in citas if nombre in eliminados]
-        directorio.mkdir(parents=True, exist_ok=True)
-        _guardar(fichero_normalizados, normalizados)
-        _guardar(fichero_eliminados, descartados)
-        return {"insights": normalizados, "eliminados": descartados}
-
-    for nombre in pendientes:
-        cita = citas[nombre]
-        try:
-            jugador_id = _resolver_con_reintentos(
-                nombre, cita, jugadores, modelo=modelo, cliente=cliente, proveedor=proveedor
-            )
-        except _ResolucionFallida as fallo:
-            eliminados[nombre] = {"nombre": nombre, "quote": cita, "motivo": fallo.motivo}
-        else:
-            if jugador_id in por_id:
-                resueltos[nombre] = por_id[jugador_id]
+            try:
+                jugador_id = _resolver_con_reintentos(
+                    nombre, cita, jugadores, modelo=modelo, cliente=cliente, proveedor=proveedor
+                )
+            except _ResolucionFallida as fallo:
+                eliminados[nombre] = {"nombre": nombre, "quote": cita, "motivo": fallo.motivo}
             else:
-                eliminados[nombre] = {"nombre": nombre, "quote": cita, "motivo": "sin_coincidencia"}
-        guardar()
+                if jugador_id in por_id:
+                    resueltos[nombre] = por_id[jugador_id]
+                else:
+                    eliminados[nombre] = {
+                        "nombre": nombre,
+                        "quote": cita,
+                        "motivo": "sin_coincidencia",
+                    }
+        guardadas.guardar(nombre, resueltos.get(nombre), eliminados.get(nombre))
 
-    return guardar()
+    normalizados = [
+        {
+            **insight,
+            "jugador": resueltos[insight["jugador"]]["nombre"],
+            "jugador_id": resueltos[insight["jugador"]]["id"],
+            "equipo": resueltos[insight["jugador"]]["equipo"],
+            "posicion": resueltos[insight["jugador"]]["posicion"],
+            "nombre_transcrito": insight["jugador"],
+        }
+        for insight in insights
+        if insight["jugador"] in resueltos
+    ]
+    descartados = [eliminados[nombre] for nombre in citas if nombre in eliminados]
+    guardadas.olvidar_lo_que_no_llega()
+    return {"insights": normalizados, "eliminados": descartados}
 
 
-def _leer_guardado(fichero: Path) -> list[dict]:
-    if not fichero.exists():
-        return []
-    try:
-        guardado = json.loads(fichero.read_text(encoding="utf-8"))
-    except ValueError:
-        guardado = None
-    if not isinstance(guardado, list) or any(not isinstance(item, dict) for item in guardado):
-        raise ErrorDecisionesGuardadas(
-            f"El fichero {fichero} está dañado: corrígelo o bórralo para resolver de nuevo"
+_VIDEOS_DE_LA_JORNADA = (
+    "SELECT video_id FROM video WHERE temporada = :temporada AND jornada = :jornada"
+)
+
+
+_EN_LA_ENTRADA = (
+    "EXISTS (SELECT 1 FROM unnest(CAST(:videos AS text[]), CAST(:chunks AS integer[])) "
+    "AS e(video_id, chunk) WHERE e.video_id = insight.video_id "
+    "AND e.chunk IS NOT DISTINCT FROM insight.chunk)"
+)
+
+
+class _Decisiones:
+    """Las decisiones de una jornada: valen solo para ella."""
+
+    def __init__(self, motor, jornada: int, temporada: int, insights: list[dict]) -> None:
+        self._motor = motor
+        self._jornada = {"jornada": jornada, "temporada": temporada}
+        claves = sorted(
+            {(i["fuente"]["video_id"], i["fuente"]["chunk"]) for i in insights},
+            key=lambda clave: (clave[0], -1 if clave[1] is None else clave[1]),
         )
-    return guardado
+        self._entrada = {
+            "videos": [video_id for video_id, _ in claves],
+            "chunks": [chunk for _, chunk in claves],
+        }
+
+    def leer(self) -> dict:
+        with self._motor.connect() as conexion:
+            resueltos = conexion.execute(
+                text(
+                    "SELECT DISTINCT nombre_transcrito, jugador_id FROM insight "
+                    f"WHERE jugador_id IS NOT NULL AND video_id IN ({_VIDEOS_DE_LA_JORNADA})"
+                ),
+                self._jornada,
+            ).all()
+            sin_coincidencia = conexion.execute(
+                text(
+                    "SELECT nombre FROM nombre_eliminado WHERE temporada = :temporada "
+                    "AND jornada = :jornada AND motivo = 'sin_coincidencia'"
+                ),
+                self._jornada,
+            ).scalars()
+            decisiones = {fila.nombre_transcrito: fila.jugador_id for fila in resueltos}
+            decisiones.update({nombre: None for nombre in sin_coincidencia})
+        return decisiones
+
+    def guardar(self, nombre: str, jugador: dict | None, eliminado: dict | None) -> None:
+        with self._motor.begin() as conexion:
+            conexion.execute(
+                text(
+                    "UPDATE insight SET jugador_id = :jugador_id WHERE nombre_transcrito = :nombre "
+                    f"AND video_id IN ({_VIDEOS_DE_LA_JORNADA}) AND {_EN_LA_ENTRADA}"
+                ),
+                {
+                    **self._jornada,
+                    **self._entrada,
+                    "nombre": nombre,
+                    "jugador_id": jugador and jugador["id"],
+                },
+            )
+            conexion.execute(
+                text(
+                    "DELETE FROM nombre_eliminado WHERE temporada = :temporada "
+                    "AND jornada = :jornada AND nombre = :nombre"
+                ),
+                {**self._jornada, "nombre": nombre},
+            )
+            if eliminado:
+                conexion.execute(
+                    text(
+                        "INSERT INTO nombre_eliminado (temporada, jornada, nombre, quote, motivo) "
+                        "VALUES (:temporada, :jornada, :nombre, :quote, :motivo)"
+                    ),
+                    {**self._jornada, **eliminado},
+                )
+
+    def olvidar_lo_que_no_llega(self) -> None:
+        """Un texto de la jornada que ya no llega (un vídeo que deja de extraerse) no aporta
+        insights normalizados."""
+        with self._motor.begin() as conexion:
+            conexion.execute(
+                text(
+                    "UPDATE insight SET jugador_id = NULL WHERE jugador_id IS NOT NULL "
+                    f"AND video_id IN ({_VIDEOS_DE_LA_JORNADA}) AND NOT {_EN_LA_ENTRADA}"
+                ),
+                {**self._jornada, **self._entrada},
+            )
 
 
-def _guardar(fichero: Path, contenido: list[dict]) -> None:
-    temporal = fichero.with_name(fichero.name + ".tmp")
-    temporal.write_text(json.dumps(contenido, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporal.replace(fichero)
+def leer_normalizados(bd_url: str, jornada: int, temporada: int) -> list[dict]:
+    """Los insights de la jornada que tienen jugador, con la forma que da `normalizar_insights`."""
+    motor = crear_motor(bd_url)
+    try:
+        with motor.connect() as conexion:
+            filas = conexion.execute(
+                text(
+                    "SELECT i.*, v.canal, v.titulo, v.fecha, v.url, v.temporada, v.jornada, "
+                    "j.nombre, j.equipo, j.posicion FROM insight i "
+                    "JOIN video v USING (video_id) "
+                    "JOIN jugador j ON j.temporada = v.temporada AND j.id = i.jugador_id "
+                    "WHERE v.temporada = :temporada AND v.jornada = :jornada ORDER BY i.id"
+                ),
+                {"temporada": temporada, "jornada": jornada},
+            ).mappings()
+            return [_normalizado_de_fila(fila) for fila in filas]
+    finally:
+        motor.dispose()
+
+
+def _normalizado_de_fila(fila) -> dict:
+    fuente = {campo: fila[campo] for campo in CAMPOS_VIDEO}
+    fuente["fecha"] = fila["fecha"].isoformat() if fila["fecha"] else None
+    return {
+        "jugador": fila["nombre"],
+        "accion": fila["accion"],
+        "confianza": fila["confianza"],
+        "razon_corta": fila["razon_corta"],
+        "criterios": {criterio: fila[criterio] for criterio in CRITERIOS},
+        "quote_original": fila["quote_original"],
+        "fuente": {**fuente, "chunk": fila["chunk"]},
+        "jugador_id": fila["jugador_id"],
+        "equipo": fila["equipo"],
+        "posicion": fila["posicion"],
+        "nombre_transcrito": fila["nombre_transcrito"],
+    }
 
 
 def _candidatos(nombre: str, jugadores: list[dict]) -> list[dict]:

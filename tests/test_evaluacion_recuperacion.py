@@ -1,6 +1,7 @@
-import json
+import os
 from types import SimpleNamespace
 
+import insights_en_base as en_base
 import pytest
 
 from fantasy_copilot.evaluacion import ErrorJornadaSinIngerir, evaluar_recuperacion
@@ -27,6 +28,12 @@ OBLAK = {
     "equipo": "Atlético de Madrid",
     "posicion": "Portero",
 }
+
+
+@pytest.fixture(autouse=True)
+def bd(base_migrada):
+    """Los insights normalizados de la jornada se leen de la base de tests, vacía al empezar."""
+    return base_migrada
 
 
 class OpenAIFalso:
@@ -99,17 +106,21 @@ def insight(jugador, video_id, jornada=JORNADA, temporada=TEMPORADA):
     }
 
 
-def escribir_normalizados(datos_dir, insights, jornada=JORNADA, temporada=TEMPORADA):
-    carpeta = datos_dir / str(temporada) / f"j{jornada:02d}"
-    carpeta.mkdir(parents=True, exist_ok=True)
-    (carpeta / "insights_normalizados.json").write_text(
-        json.dumps(insights, ensure_ascii=False), encoding="utf-8"
-    )
+def guardar_normalizados(insights):
+    """Deja en la base la lista oficial y los insights, ya con su jugador."""
+    bd_url = os.environ["FANTASY_BD_URL"]
+    oficiales = [{**jugador, "id": jugador["jugador_id"]} for jugador in (PEDRI, RAPHINHA, OBLAK)]
+    en_base.guardar_jugadores(bd_url, TEMPORADA, oficiales)
+    en_base.guardar_insights(bd_url, insights)
 
 
-def evaluar(datos_dir, plantilla, indice):
+def evaluar(plantilla, indice):
     return evaluar_recuperacion(
-        plantilla, jornada=JORNADA, temporada=TEMPORADA, datos_dir=datos_dir, indice=indice
+        plantilla,
+        jornada=JORNADA,
+        temporada=TEMPORADA,
+        bd_url=os.environ["FANTASY_BD_URL"],
+        indice=indice,
     )
 
 
@@ -132,19 +143,19 @@ ELEGIDOS_BASE = {
 }
 
 
-def test_precision_y_cobertura_de_un_jugador_con_parte_de_lo_recuperado_ajeno(tmp_path):
-    escribir_normalizados(tmp_path, JORNADA_BASE)
+def test_precision_y_cobertura_de_un_jugador_con_parte_de_lo_recuperado_ajeno():
+    guardar_normalizados(JORNADA_BASE)
 
-    resultado = evaluar(tmp_path, [PEDRI], IndiceElegido(ELEGIDOS_BASE))
+    resultado = evaluar([PEDRI], IndiceElegido(ELEGIDOS_BASE))
 
     pedri = del_jugador(resultado, PEDRI)
     assert (pedri["precision"], pedri["cobertura"]) == (pytest.approx(0.4), pytest.approx(2 / 3))
 
 
-def test_las_medias_son_las_de_cada_jugador_y_no_las_del_total(tmp_path):
-    escribir_normalizados(tmp_path, JORNADA_BASE)
+def test_las_medias_son_las_de_cada_jugador_y_no_las_del_total():
+    guardar_normalizados(JORNADA_BASE)
 
-    resultado = evaluar(tmp_path, [PEDRI, RAPHINHA], IndiceElegido(ELEGIDOS_BASE))
+    resultado = evaluar([PEDRI, RAPHINHA], IndiceElegido(ELEGIDOS_BASE))
 
     assert (resultado["precision"], resultado["cobertura"]) == (
         pytest.approx(0.7),
@@ -152,12 +163,12 @@ def test_las_medias_son_las_de_cada_jugador_y_no_las_del_total(tmp_path):
     )
 
 
-def test_un_jugador_sin_insights_en_la_jornada_no_entra_en_las_medias(tmp_path):
-    escribir_normalizados(tmp_path, JORNADA_BASE[:5])
+def test_un_jugador_sin_insights_en_la_jornada_no_entra_en_las_medias():
+    guardar_normalizados(JORNADA_BASE[:5])
     elegidos = {"Pedri": ELEGIDOS_BASE["Pedri"][:4] + ["pedri3"], "Oblak": ["pedri1"]}
     # Pedri: 5 recuperados, 3 suyos de 3 → precisión 0,6 y cobertura 1.
 
-    resultado = evaluar(tmp_path, [PEDRI, OBLAK], IndiceElegido(elegidos))
+    resultado = evaluar([PEDRI, OBLAK], IndiceElegido(elegidos))
 
     assert (resultado["precision"], resultado["cobertura"]) == (
         pytest.approx(0.6),
@@ -165,46 +176,44 @@ def test_un_jugador_sin_insights_en_la_jornada_no_entra_en_las_medias(tmp_path):
     )
 
 
-def test_un_jugador_sin_insights_en_la_jornada_aparece_como_sin_insights(tmp_path):
-    escribir_normalizados(tmp_path, JORNADA_BASE[:5])
+def test_un_jugador_sin_insights_en_la_jornada_aparece_como_sin_insights():
+    guardar_normalizados(JORNADA_BASE[:5])
 
     elegidos = {"Pedri": ["pedri1", "raphinha1"], "Oblak": ["pedri1"]}
 
-    resultado = evaluar(tmp_path, [PEDRI, OBLAK], IndiceElegido(elegidos))
+    resultado = evaluar([PEDRI, OBLAK], IndiceElegido(elegidos))
 
     assert del_jugador(resultado, OBLAK)["sin_insights"] is True
     assert del_jugador(resultado, PEDRI)["sin_insights"] is False
 
 
-def test_si_ningun_jugador_tiene_insights_las_medias_son_nulas(tmp_path):
-    escribir_normalizados(tmp_path, [insight(PEDRI, "pedri1")])
+def test_si_ningun_jugador_tiene_insights_las_medias_son_nulas():
+    guardar_normalizados([insight(PEDRI, "pedri1")])
 
-    resultado = evaluar(tmp_path, [OBLAK], IndiceElegido({"Oblak": ["pedri1"]}))
+    resultado = evaluar([OBLAK], IndiceElegido({"Oblak": ["pedri1"]}))
 
     assert (resultado["precision"], resultado["cobertura"]) == (None, None)
 
 
-def test_un_insight_recuperado_dos_veces_cuenta_una_y_dos_insights_distintos_cuentan_dos(
-    tmp_path,
-):
-    escribir_normalizados(tmp_path, JORNADA_BASE[:3])
+def test_un_insight_recuperado_dos_veces_cuenta_una_y_dos_insights_distintos_cuentan_dos():
+    guardar_normalizados(JORNADA_BASE[:3])
 
-    resultado = evaluar(tmp_path, [PEDRI], IndiceElegido({"Pedri": ["pedri1", "pedri1"]}))
+    resultado = evaluar([PEDRI], IndiceElegido({"Pedri": ["pedri1", "pedri1"]}))
 
     assert del_jugador(resultado, PEDRI)["cobertura"] == pytest.approx(1 / 3)
 
 
-def test_se_pregunta_al_indice_con_el_mismo_texto_que_la_recomendacion(tmp_path):
-    escribir_normalizados(tmp_path, [insight(PEDRI, "pedri1")])
+def test_se_pregunta_al_indice_con_el_mismo_texto_que_la_recomendacion():
+    guardar_normalizados([insight(PEDRI, "pedri1")])
     openai_falso = OpenAIFalso()
 
-    evaluar(tmp_path, [PEDRI], Indice(cliente=openai_falso, modelo="modelo-de-prueba"))
+    evaluar([PEDRI], Indice(cliente=openai_falso, modelo="modelo-de-prueba"))
 
     assert "¿Qué dicen los expertos sobre Pedri en fantasy football?" in openai_falso.textos
 
 
-def test_solo_se_recuperan_insights_de_la_jornada_y_temporada_evaluadas(tmp_path):
-    escribir_normalizados(tmp_path, [insight(PEDRI, "pedri1")])
+def test_solo_se_recuperan_insights_de_la_jornada_y_temporada_evaluadas():
+    guardar_normalizados([insight(PEDRI, "pedri1")])
     indice = Indice(cliente=OpenAIFalso(), modelo="modelo-de-prueba")
     indice.indexar(
         [
@@ -213,22 +222,30 @@ def test_solo_se_recuperan_insights_de_la_jornada_y_temporada_evaluadas(tmp_path
         ]
     )
 
-    resultado = evaluar(tmp_path, [PEDRI], indice)
+    resultado = evaluar([PEDRI], indice)
 
     assert del_jugador(resultado, PEDRI)["precision"] == pytest.approx(1.0)
 
 
-def test_se_recuperan_como_mucho_10_insights_por_jugador(tmp_path):
-    escribir_normalizados(tmp_path, [insight(PEDRI, f"pedri{n:02d}") for n in range(12)])
+def test_solo_cuentan_los_insights_normalizados_de_la_jornada_evaluada():
+    guardar_normalizados([insight(PEDRI, "pedri1"), insight(PEDRI, "j13", jornada=JORNADA + 1)])
 
-    resultado = evaluar(tmp_path, [PEDRI], Indice(cliente=OpenAIFalso(), modelo="modelo-de-prueba"))
+    resultado = evaluar([PEDRI], IndiceElegido({"Pedri": ["pedri1"]}))
+
+    assert del_jugador(resultado, PEDRI)["cobertura"] == pytest.approx(1.0)
+
+
+def test_se_recuperan_como_mucho_10_insights_por_jugador():
+    guardar_normalizados([insight(PEDRI, f"pedri{n:02d}") for n in range(12)])
+
+    resultado = evaluar([PEDRI], Indice(cliente=OpenAIFalso(), modelo="modelo-de-prueba"))
 
     assert del_jugador(resultado, PEDRI)["cobertura"] == pytest.approx(10 / 12)
 
 
-def test_sin_insights_normalizados_se_lanza_un_error_que_pide_ejecutar_la_ingesta(tmp_path):
+def test_sin_insights_normalizados_en_la_base_se_lanza_un_error_que_pide_ejecutar_la_ingesta():
     with pytest.raises(ErrorJornadaSinIngerir) as error:
-        evaluar(tmp_path, [PEDRI], IndiceElegido(ELEGIDOS_BASE))
+        evaluar([PEDRI], IndiceElegido(ELEGIDOS_BASE))
 
     mensaje = str(error.value)
     assert "12" in mensaje and "2026" in mensaje and "ingesta" in mensaje.lower()
