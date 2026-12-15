@@ -17,6 +17,7 @@ VARIABLES = (
     "FANTASY_MODELO_NORMALIZACION",
     "FANTASY_MODELO_AGENTE",
     "FANTASY_MODELO_EMBEDDINGS",
+    "FANTASY_BD_URL",
 )
 
 
@@ -241,3 +242,16 @@ def test_la_clave_de_anthropic_se_lee_pero_no_aparece_en_la_representacion_de_la
 
     assert config.clave_anthropic == "clave-anthropic-de-prueba"
     assert "clave-anthropic-de-prueba" not in texto
+
+
+def test_sin_fantasy_bd_url_usa_la_base_local_de_docker_compose():
+    assert (
+        cargar_configuracion().bd_url
+        == "postgresql+psycopg://fantasy:fantasy@localhost:5432/fantasy"
+    )
+
+
+def test_fantasy_bd_url_cambia_la_base_de_datos(monkeypatch):
+    monkeypatch.setenv("FANTASY_BD_URL", "postgresql+psycopg://otro:clave@db:5433/pruebas")
+
+    assert cargar_configuracion().bd_url == "postgresql+psycopg://otro:clave@db:5433/pruebas"
