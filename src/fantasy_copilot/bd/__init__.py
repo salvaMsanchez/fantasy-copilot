@@ -7,6 +7,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
 
 _MIGRACIONES = Path(__file__).parent / "migraciones"
+SEGUNDOS_PARA_CONECTAR = 10
 
 
 class ErrorConexion(Exception):
@@ -17,7 +18,7 @@ def migrar(url: str) -> None:
     """Aplica las migraciones pendientes a la base de `url`."""
     configuracion = Config()
     configuracion.set_main_option("script_location", str(_MIGRACIONES))
-    motor = create_engine(url)
+    motor = create_engine(url, connect_args={"connect_timeout": SEGUNDOS_PARA_CONECTAR})
     try:
         with motor.begin() as conexion:
             configuracion.attributes["connection"] = conexion
