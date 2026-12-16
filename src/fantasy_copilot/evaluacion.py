@@ -236,11 +236,34 @@ def evaluar_once(
     nombres = [jugador["jugador"] for jugador in once]
     por_nombre = {jugador["nombre"]: jugador["jugador_id"] for jugador in plantilla}
     elegidos = [por_nombre[nombre] for nombre in dict.fromkeys(nombres) if nombre in por_nombre]
-    recomendado = {
-        "jugadores": elegidos,
-        "puntos": _suma(elegidos, puntos),
-        "valido": len(nombres) == TAMANO_ONCE and len(elegidos) == TAMANO_ONCE,
-    }
+    valido = len(nombres) == TAMANO_ONCE and len(elegidos) == TAMANO_ONCE
+    return _medir_once(plantilla, elegidos, valido, puntos, jornada, temporada, bd_url)
+
+
+def evaluar_once_guardado(guardada: dict, *, bd_url: str) -> dict:
+    """Mide una recomendación guardada por `recomendar` con los puntos guardados de su jornada,
+    sin llamar al modelo. `guardada` trae `jornada`, `temporada`, `plantilla` (`jugador_id` y
+    `posicion`) y `once` (`jugador_id`)."""
+    jornada, temporada, plantilla = (
+        guardada["jornada"],
+        guardada["temporada"],
+        guardada["plantilla"],
+    )
+    if not _formaciones_posibles(plantilla):
+        raise ErrorPlantilla("La plantilla guardada no permite ninguna formación válida")
+    puntos = _leer_puntos(bd_url, jornada, temporada)
+    if puntos is None:
+        raise ErrorPuntos(
+            f"No hay puntos guardados de la jornada {jornada} de la temporada {temporada}"
+        )
+    de_la_plantilla = {jugador["jugador_id"] for jugador in plantilla}
+    elegidos = [i for i in dict.fromkeys(guardada["once"]) if i in de_la_plantilla]
+    valido = len(guardada["once"]) == TAMANO_ONCE and len(elegidos) == TAMANO_ONCE
+    return _medir_once(plantilla, elegidos, valido, puntos, jornada, temporada, bd_url)
+
+
+def _medir_once(plantilla, elegidos, valido, puntos, jornada, temporada, bd_url) -> dict:
+    recomendado = {"jugadores": elegidos, "puntos": _suma(elegidos, puntos), "valido": valido}
 
     mejor = _mejor_once(plantilla, puntos)
     mejor["puntos"] = _suma(mejor["jugadores"], puntos)

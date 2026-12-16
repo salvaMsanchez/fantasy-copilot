@@ -21,6 +21,7 @@ from fantasy_copilot.evaluacion import (
     evaluar_fidelidad_insights,
     evaluar_nombres,
     evaluar_once,
+    evaluar_once_guardado,
     evaluar_recuperacion,
     fichero_conjunto,
     leer_conjunto,
@@ -37,7 +38,7 @@ from fantasy_copilot.plantilla import (
 )
 from fantasy_copilot.proveedores import ERRORES_API, describir_error
 from fantasy_copilot.puntos import ErrorPuntos, obtener_puntos
-from fantasy_copilot.recomendaciones import guardar_recomendacion
+from fantasy_copilot.recomendaciones import guardar_recomendacion, leer_recomendaciones
 from fantasy_copilot.textos import preparar_textos
 from fantasy_copilot.transcripciones import obtener_transcripciones, separar_copias
 from fantasy_copilot.videos import ErrorYouTube, obtener_videos
@@ -431,6 +432,11 @@ def _evaluar(servicios: Servicios) -> None:
             for caso in casos
         ]
 
+    guardadas = [
+        _evaluar_guardada(guardada, jugadores_de, configuracion, servicios)
+        for guardada in leer_recomendaciones(configuracion.bd_url)
+    ]
+
     resultado = {
         "fecha": servicios.ahora().date().isoformat(),
         "modelos": {
@@ -445,11 +451,56 @@ def _evaluar(servicios: Servicios) -> None:
         "extraccion": extraccion,
         "fidelidad_insights": fidelidad_insights,
         "casos": evaluados,
+        "guardadas": guardadas,
     }
     ruta = datos_dir / "evaluacion" / "informes" / f"{resultado['fecha']}.md"
     ruta.parent.mkdir(parents=True, exist_ok=True)
     ruta.write_text(informe.redactar(resultado), encoding="utf-8")
     print(informe.resumen(resultado, ruta))
+
+
+def _puntos_hasta(jornada, temporada, jugadores, configuracion, servicios) -> str | None:
+    """Pide los puntos que falten de la jornada y de las anteriores. Devuelve por qué no se
+    puede evaluar la jornada, o None si sus puntos son definitivos."""
+    ahora = servicios.ahora()
+    for previa in range(1, jornada + 1):
+        try:
+            puntos = obtener_puntos(
+                previa,
+                temporada,
+                jugadores=jugadores,
+                bd_url=configuracion.bd_url,
+                cliente=servicios.futbolfantasy,
+                ahora=ahora,
+            )
+        except ErrorPuntos as error:
+            if previa == jornada:
+                return str(error)
+            print(f"Aviso: {error}", file=sys.stderr)
+            continue
+        if previa == jornada and puntos["provisional"]:
+            return "sus puntos aún son provisionales"
+    return None
+
+
+def _evaluar_guardada(guardada, jugadores_de, configuracion, servicios) -> dict:
+    jornada, temporada = guardada["jornada"], guardada["temporada"]
+    evaluada = {"jornada": jornada, "temporada": temporada}
+    motivo = _puntos_hasta(jornada, temporada, jugadores_de(temporada), configuracion, servicios)
+    if not motivo:
+        try:
+            return {
+                **evaluada,
+                "once": evaluar_once_guardado(guardada, bd_url=configuracion.bd_url),
+            }
+        except (ErrorPuntos, ErrorPlantilla) as error:
+            motivo = str(error)
+    print(
+        f"Aviso: se salta la recomendación guardada de la jornada {jornada} de la temporada "
+        f"{temporada}: {motivo}",
+        file=sys.stderr,
+    )
+    return {**evaluada, "aviso": motivo}
 
 
 def _evaluar_caso(caso, datos_dir, configuracion, clientes, juez, servicios) -> dict:
@@ -476,24 +527,9 @@ def _evaluar_caso(caso, datos_dir, configuracion, clientes, juez, servicios) -> 
     except ErrorJornadaSinIngerir as error:
         return saltar(str(error))
 
-    ahora = servicios.ahora()
-    for previa in range(1, jornada + 1):
-        try:
-            puntos = obtener_puntos(
-                previa,
-                temporada,
-                jugadores=caso["jugadores"],
-                bd_url=configuracion.bd_url,
-                cliente=servicios.futbolfantasy,
-                ahora=ahora,
-            )
-        except ErrorPuntos as error:
-            if previa == jornada:
-                return saltar(str(error))
-            print(f"Aviso: {error}", file=sys.stderr)
-            continue
-        if previa == jornada and puntos["provisional"]:
-            return saltar("sus puntos aún son provisionales")
+    motivo = _puntos_hasta(jornada, temporada, caso["jugadores"], configuracion, servicios)
+    if motivo:
+        return saltar(motivo)
 
     try:
         recomendacion = recomendar_once(

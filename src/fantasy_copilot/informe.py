@@ -53,6 +53,12 @@ def resumen(resultado: dict, ruta_informe) -> str:
             f"elección simple {_p(totales['puntos_simple'])}",
             f"Fidelidad de los resúmenes: {_f(totales['fidelidad_resumenes'])}",
         ]
+    guardadas = resultado.get("guardadas") or []
+    medidas = sum(1 for g in guardadas if g.get("once"))
+    lineas.append(
+        f"Recomendaciones guardadas: {medidas} medidas de {len(guardadas)} · "
+        f"proporción media {_f(media_guardadas(resultado))}"
+    )
     lineas.append(f"Informe: {ruta_informe}")
     return "\n".join(lineas)
 
@@ -71,6 +77,7 @@ def redactar(resultado: dict) -> str:
         _seccion_nombres(resultado),
         _seccion_extraccion(resultado),
         _seccion_recomendacion(resultado, totales),
+        _seccion_guardadas(resultado),
         _seccion_no_respaldadas(resultado),
     ]
     return "\n\n".join(partes) + "\n"
@@ -150,6 +157,48 @@ def _seccion_recomendacion(resultado: dict, totales: dict) -> str:
             )
         )
     return "\n\n".join(lineas)
+
+
+def _seccion_guardadas(resultado: dict) -> str:
+    titulo = "## Recomendaciones guardadas"
+    guardadas = resultado.get("guardadas") or []
+    if not guardadas:
+        return f"{titulo}\n\nNo hay recomendaciones guardadas."
+    medidas = [g for g in guardadas if g.get("once")]
+    lineas = [
+        f"{titulo}\n\n{len(guardadas)} guardadas, {len(medidas)} medidas: las que tienen los "
+        "puntos definitivos de su jornada."
+    ]
+    if medidas:
+        lineas.append(
+            "| Jornada | Temporada | Once recomendado | Mejor once | Elección simple "
+            "| Proporción |\n|---|---|---|---|---|---|\n"
+            + "".join(
+                f"| {g['jornada']} | {g['temporada']} "
+                f"| {_p(g['once']['recomendado']['puntos'])}"
+                f"{'' if g['once']['recomendado']['valido'] else ' (once no válido)'} "
+                f"| {_p(g['once']['mejor_once']['puntos'])} "
+                f"| {_p((g['once']['eleccion_simple'] or {}).get('puntos'))} "
+                f"| {_f(g['once']['proporcion'])} |\n"
+                for g in medidas
+            )
+            + f"\nProporción media: {_f(media_guardadas(resultado))}."
+        )
+    saltadas = [g for g in guardadas if not g.get("once")]
+    if saltadas:
+        lineas.append(
+            "### Sin medir\n\n"
+            + "\n".join(
+                f"- Jornada {g['jornada']} de {g['temporada']}: {g['aviso']}" for g in saltadas
+            )
+        )
+    return "\n\n".join(lineas)
+
+
+def media_guardadas(resultado: dict) -> float | None:
+    return _media(
+        g["once"]["proporcion"] for g in resultado.get("guardadas") or [] if g.get("once")
+    )
 
 
 def _seccion_no_respaldadas(resultado: dict) -> str:
