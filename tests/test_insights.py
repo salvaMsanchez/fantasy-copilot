@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import unicodedata
 from types import SimpleNamespace
 
 import anthropic_falso as falso
@@ -9,6 +10,7 @@ import pytest
 from sqlalchemy import create_engine, text
 
 from fantasy_copilot.configuracion import cargar_configuracion
+from fantasy_copilot.evaluacion import evaluar_extraccion
 from fantasy_copilot.insights import extraer_insights
 
 VIDEO_ID = "AT_UTIeNmtI"
@@ -738,3 +740,131 @@ def test_con_anthropic_un_rechazo_o_un_texto_no_json_deja_el_texto_fallido_por_r
     assert resultado["fallidos"] == [
         {"video_id": VIDEO_ID, "chunk": None, "motivo": "respuesta_no_valida"}
     ]
+
+
+# --- El criterio de qué es una recomendación en las instrucciones ------------------------------
+# Se mira lo que recibe el modelo, no su redacción: solo que nombra cada término del criterio.
+# El texto del vídeo es neutro, así que ningún término llega desde él.
+
+
+def _cadenas(valor):
+    if isinstance(valor, str):
+        return [valor]
+    if isinstance(valor, dict):
+        return [c for v in valor.values() for c in _cadenas(v)]
+    if isinstance(valor, list):
+        return [c for v in valor for c in _cadenas(v)]
+    return []
+
+
+def _normalizado(valor):
+    """Todo el texto de `valor` en minúsculas, sin tildes y con los espacios colapsados."""
+    unido = " ".join(_cadenas(valor))
+    sin_tildes = "".join(
+        c for c in unicodedata.normalize("NFKD", unido) if not unicodedata.combining(c)
+    )
+    return re.sub(r"\s+", " ", sin_tildes.lower())
+
+
+def _conjunto_de_un_texto(carpeta):
+    fichero = carpeta / "evaluacion" / "extraccion.json"
+    fichero.parent.mkdir(parents=True)
+    del_conjunto = {**texto("TEXTO_A", chunk=0), "insights_esperados": []}
+    fichero.write_text(json.dumps({"textos": [del_conjunto]}, ensure_ascii=False), "utf-8")
+    return carpeta
+
+
+def instrucciones(ruta, proveedor, carpeta):
+    """Lo que recibe el modelo de extracción (sin el esquema de salida), normalizado.
+
+    `ruta` es `ingesta` (la extracción que guarda en la base) o `evaluacion` (la extracción del
+    conjunto etiquetado).
+    """
+    if proveedor == "openai":
+        doble = OpenAIFalso([("TEXTO_A", completa())])
+        cliente = doble
+    else:
+        sin_insights = falso.en_json({"insights": []})
+        doble = falso.AnthropicFalso(falso.por_marcas([("TEXTO_A", sin_insights)]))
+        cliente = doble.cliente()
+
+    if ruta == "ingesta":
+        textos = [texto("TEXTO_A")]
+        registrar_videos(textos)
+        extraer_insights(
+            textos,
+            jornada=12,
+            temporada=2026,
+            bd_url=os.environ["FANTASY_BD_URL"],
+            modelo="modelo-de-prueba",
+            cliente=cliente,
+            proveedor=proveedor,
+            esperar=lambda segundos: None,
+        )
+    else:
+        evaluar_extraccion(
+            datos_dir=_conjunto_de_un_texto(carpeta),
+            modelo="modelo-de-prueba",
+            cliente=cliente,
+            proveedor=proveedor,
+            esperar=lambda segundos: None,
+        )
+
+    if proveedor == "openai":
+        recibido = [json.loads(p["enviado"]) for p in doble.peticiones]
+    else:
+        recibido = [[p.get("system"), p.get("messages")] for p in doble.peticiones]
+    assert recibido, "El modelo de extracción no recibió ninguna petición"
+    return _normalizado(recibido)
+
+
+def faltan(terminos, texto_normalizado):
+    return [t for t in terminos if not re.search(t, texto_normalizado)]
+
+
+def test_las_instrucciones_excluyen_los_consejos_de_mercado(tmp_path):
+    recibido = instrucciones("ingesta", "openai", tmp_path)
+
+    assert faltan([r"vender", r"fichar", r"blindar", r"clausula"], recibido) == []
+
+
+def test_las_instrucciones_excluyen_las_alineaciones_probables_con_el_ejemplo_de_prati(tmp_path):
+    recibido = instrucciones("ingesta", "openai", tmp_path)
+
+    assert faltan([r"alineaci\w* probables?", r"prati volveria al once"], recibido) == []
+
+
+def test_las_instrucciones_dicen_que_entrenadores_y_presentadores_no_son_jugadores(tmp_path):
+    recibido = instrucciones("ingesta", "openai", tmp_path)
+
+    assert faltan([r"\bequipos\b", r"entrenador", r"presentador"], recibido) == []
+
+
+def test_las_instrucciones_dan_las_etiquetas_de_canal_que_equivalen_a_alinear_y_evitar(tmp_path):
+    recibido = instrucciones("ingesta", "openai", tmp_path)
+
+    assert faltan([r"capitan", r"ariete", r"joker", r"pufo", r"riesgo"], recibido) == []
+
+
+def test_las_instrucciones_conservan_las_reglas_de_nombre_confianza_nulos_y_lista_vacia(tmp_path):
+    recibido = instrucciones("ingesta", "openai", tmp_path)
+
+    reglas = [
+        r"transcripcion",
+        r"corregi|corrij|corrig",
+        r"confianza",
+        r"\bnull\b",
+        r"lista vacia|\[\]",
+    ]
+    assert faltan(reglas, recibido) == []
+
+
+@pytest.mark.parametrize("proveedor", ["openai", "anthropic"])
+@pytest.mark.parametrize("ruta", ["ingesta", "evaluacion"])
+def test_el_criterio_llega_al_modelo_con_cada_proveedor_en_la_ingesta_y_en_la_evaluacion(
+    ruta, proveedor, tmp_path
+):
+    recibido = instrucciones(ruta, proveedor, tmp_path)
+
+    criterio = [r"vender", r"prati volveria al once", r"presentador", r"pufo", r"joker"]
+    assert faltan(criterio, recibido) == []

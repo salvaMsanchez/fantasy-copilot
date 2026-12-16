@@ -62,8 +62,21 @@ ESQUEMA_INSIGHTS = {
 INSTRUCCIONES = """Eres un experto analista de fantasy football español.
 Se te proporciona la transcripción de un vídeo de YouTube de un canal de análisis de LaLiga Fantasy.
 
+QUÉ CUENTA COMO RECOMENDACIÓN:
+- Solo cuenta que el analista recomiende alinear o evitar a un jugador en la jornada del vídeo.
+- No cuentan los consejos de mercado: vender, fichar, comprar, blindar, pujar o subir cláusulas. \
+Un jugador del que solo se dice que conviene venderlo o ficharlo no da insight.
+- No cuentan las alineaciones probables sin recomendación: «Prati volvería al once» informa de \
+quién jugará, no recomienda alinearlo.
+- Solo dan insight los jugadores. Equipos, entrenadores y presentadores no son jugadores y no dan \
+insight, aunque se hable bien o mal de ellos.
+- El canal jornada_perfecta usa etiquetas propias: capitán, ariete y joker equivalen a alinear; \
+pufo y riesgo equivalen a evitar. En los demás canales, esas palabras se leen en su sentido \
+normal.
+
 INSTRUCCIONES:
-1. Extrae todos los insights sobre jugadores concretos que contengan una recomendación clara.
+1. Extrae todos los insights sobre jugadores concretos que contengan una recomendación clara según \
+el criterio anterior.
 2. Escribe el nombre del jugador EXACTAMENTE como aparece en la transcripción: no lo corrijas ni \
 lo normalices.
 3. Incluye solo jugadores con una recomendación explícita en el texto: alinear o evitar.
