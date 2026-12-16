@@ -1,8 +1,12 @@
 import os
+from pathlib import Path
 
 import pytest
+from alembic import command
+from alembic.config import Config
 from sqlalchemy import create_engine, text
 
+import fantasy_copilot.bd
 from fantasy_copilot.bd import migrar
 
 URL_TESTS = os.environ.get("FANTASY_BD_TESTS_URL", "").strip()
@@ -41,3 +45,21 @@ def base_migrada(base_sin_migrar):
 def quitar_esquema(base_sin_migrar):
     """Deja la base de tests como si nunca se hubiera ejecutado `fantasy-copilot migrar`."""
     return lambda: _vaciar(base_sin_migrar)
+
+
+@pytest.fixture
+def dejar_solo_la_primera_migracion(base_sin_migrar):
+    """Deja la base de tests vacía y migrada solo hasta la primera migración del paquete, como
+    la dejó un `fantasy-copilot migrar` de una versión anterior."""
+
+    def dejar():
+        _vaciar(base_sin_migrar)
+        configuracion = Config()
+        configuracion.set_main_option(
+            "script_location", str(Path(fantasy_copilot.bd.__file__).parent / "migraciones")
+        )
+        with base_sin_migrar.begin() as conexion:
+            configuracion.attributes["connection"] = conexion
+            command.upgrade(configuracion, "0001")
+
+    return dejar

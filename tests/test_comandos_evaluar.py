@@ -1451,3 +1451,30 @@ def test_sin_conexion_con_la_base_evaluar_no_muestra_la_contrasena_ni_una_traza(
     salida = resultado.salida + resultado.errores
     assert "secreta" not in salida
     assert "Traceback" not in salida
+
+
+def test_si_a_la_base_le_falta_una_migracion_evaluar_termina_con_error_que_pide_migrar(
+    capsys, datos, dejar_solo_la_primera_migracion
+):
+    dejar_solo_la_primera_migracion()
+    preparar(datos)
+
+    resultado = evaluar(capsys)
+
+    assert resultado.codigo == 1
+    assert any("fantasy-copilot migrar" in linea for linea in lineas_de_error(resultado))
+    assert "Traceback" not in resultado.errores
+
+
+def test_si_a_la_base_le_falta_una_migracion_evaluar_no_escribe_ningun_informe(
+    capsys, datos, dejar_solo_la_primera_migracion
+):
+    dejar_solo_la_primera_migracion()
+    preparar(datos)
+
+    try:
+        evaluar(capsys)
+    except Exception:
+        pass
+
+    assert informes(datos) == []
