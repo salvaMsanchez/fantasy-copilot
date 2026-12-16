@@ -1113,6 +1113,80 @@ def test_un_conjunto_de_nombres_o_recomendacion_danado_no_hace_ninguna_peticion_
     assert cliente.peticiones == 0
 
 
+# --- Una plantilla con un nombre que la resolución de nombres no asigna -------------------------
+# El doble de OpenAI no resuelve «Jugador Inventado»: su petición de resolución devuelve `None`.
+
+PLANTILLA_CON_INVENTADO = [*PLANTILLA, {"nombre": "Jugador Inventado", "posicion": "delantero"}]
+
+
+class JuezQueCuentaJuicios(JuezFalso):
+    def __init__(self):
+        super().__init__()
+        self.juicios = 0
+
+    async def agenerate(self, prompt, response_model):
+        self.juicios += 1
+        return await super().agenerate(prompt, response_model)
+
+
+def evaluar_contando_onces_y_juicios(capsys):
+    cliente = OpenAIFalso()
+    con = servicios(cliente=cliente)
+    juez = JuezQueCuentaJuicios()
+    con.juez = lambda clave, modelo: juez
+    resultado = evaluar(capsys, con=con)
+    return resultado, cliente.onces, juez.juicios
+
+
+def test_un_unico_caso_con_un_nombre_sin_resolver_no_pide_el_once_ni_el_juez(capsys, datos):
+    preparar(datos)
+    escribir_conjunto(
+        datos,
+        "recomendacion",
+        {"casos": [{"temporada": TEMPORADA, "jornada": 2, "plantilla": PLANTILLA_CON_INVENTADO}]},
+    )
+
+    resultado, onces, juicios = evaluar_contando_onces_y_juicios(capsys)
+
+    assert (onces, juicios) == (0, 0), resultado.salida + resultado.errores
+
+
+def casos_valido_y_con_inventado(datos):
+    preparar(datos, casos=(2, 3))
+    escribir_conjunto(
+        datos,
+        "recomendacion",
+        {
+            "casos": [
+                {"temporada": TEMPORADA, "jornada": 2, "plantilla": PLANTILLA},
+                {"temporada": TEMPORADA, "jornada": 3, "plantilla": PLANTILLA_CON_INVENTADO},
+            ]
+        },
+    )
+
+
+def test_un_nombre_sin_resolver_en_el_segundo_caso_no_pide_el_once_del_primero_ni_el_juez(
+    capsys, datos
+):
+    casos_valido_y_con_inventado(datos)
+
+    resultado, onces, juicios = evaluar_contando_onces_y_juicios(capsys)
+
+    assert (onces, juicios) == (0, 0), resultado.salida + resultado.errores
+
+
+def test_un_nombre_sin_resolver_en_el_segundo_caso_termina_con_codigo_1_nombrandolo_y_sin_informe(
+    capsys, datos
+):
+    casos_valido_y_con_inventado(datos)
+
+    resultado, _, _ = evaluar_contando_onces_y_juicios(capsys)
+
+    assert resultado.codigo == 1
+    assert "Jugador Inventado" in resultado.salida + resultado.errores
+    assert informes(datos) == []
+
+
 # --- Un caso con puntos provisionales -----------------------------------------------------------
 # La jornada 3 acabó el 20 de octubre a las 21:00 y se evalúa el 21 a las 12:00 (`AHORA`): sus
 # puntos aún son provisionales.
