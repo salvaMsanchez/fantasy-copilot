@@ -4,7 +4,11 @@ import json
 from sqlalchemy import text
 
 from fantasy_copilot.bd import crear_motor
-from fantasy_copilot.normalizacion import NORMALIZADOS_DE_LA_JORNADA, normalizado_de_fila
+from fantasy_copilot.normalizacion import (
+    NORMALIZADOS_DE_LA_JORNADA,
+    agrupar_opiniones,
+    normalizado_de_fila,
+)
 
 TOP_K = 10
 TEXTOS_POR_LOTE = 100
@@ -83,24 +87,28 @@ class Indice:
             with motor.connect() as conexion:
                 filas = conexion.execute(
                     text(
-                        "SELECT * FROM (SELECT sub.*, "
-                        "sub.embedding <=> CAST(:pregunta AS vector) AS distancia "
+                        "SELECT sub.*, sub.embedding <=> CAST(:pregunta AS vector) AS distancia "
                         f"FROM ({NORMALIZADOS_DE_LA_JORNADA} AND i.embedding IS NOT NULL "
-                        "AND i.modelo_embedding = :modelo) sub) con_distancia "
-                        "ORDER BY distancia, id LIMIT :limite"
+                        "AND i.modelo_embedding = :modelo) sub ORDER BY sub.id"
                     ),
                     {
                         "temporada": temporada,
                         "jornada": jornada,
                         "modelo": self._modelo,
                         "pregunta": _vector(vector),
-                        # Dos filas iguales son un solo insight, como antes en el índice.
-                        "limite": top_k * 2,
                     },
                 ).mappings()
-                resultados, vistos = [], set()
+                # Se agrupa sobre toda la jornada para elegir la misma opinión que la lectura de
+                # los normalizados; después se ordenan las opiniones por distancia.
+                distancias = {}
+                insights = []
                 for fila in filas:
                     insight = normalizado_de_fila(fila)
+                    distancias[id(insight)] = (float(fila["distancia"]), fila["id"])
+                    insights.append(insight)
+                opiniones = sorted(agrupar_opiniones(insights), key=lambda i: distancias[id(i)])
+                resultados, vistos = [], set()
+                for insight in opiniones:
                     clave = identificador(insight)
                     if clave in vistos:
                         continue
@@ -110,7 +118,7 @@ class Indice:
                             "id": clave,
                             "texto": _texto(insight),
                             "metadatos": _metadatos(insight),
-                            "distancia": float(fila["distancia"]),
+                            "distancia": distancias[id(insight)][0],
                         }
                     )
                 return resultados[:top_k]

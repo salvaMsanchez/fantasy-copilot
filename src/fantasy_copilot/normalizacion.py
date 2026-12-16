@@ -1,4 +1,5 @@
 import json
+from collections import Counter
 
 from rapidfuzz import fuzz, process
 from sqlalchemy import text
@@ -306,9 +307,29 @@ def leer_normalizados(bd_url: str, jornada: int, temporada: int) -> list[dict]:
                 text(NORMALIZADOS_DE_LA_JORNADA + " ORDER BY i.id"),
                 {"temporada": temporada, "jornada": jornada},
             ).mappings()
-            return [normalizado_de_fila(fila) for fila in filas]
+            return agrupar_opiniones([normalizado_de_fila(fila) for fila in filas])
     finally:
         motor.dispose()
+
+
+def agrupar_opiniones(insights: list[dict]) -> list[dict]:
+    """Deja una opinión por vídeo y jugador oficial: la acción más repetida y, de ella, el insight
+    de más confianza. Los empates los decide la confianza y después el trozo posterior. Conserva
+    el orden en que aparece cada opinión."""
+    grupos: dict[tuple, list[dict]] = {}
+    for insight in insights:
+        grupos.setdefault((insight["fuente"]["video_id"], insight["jugador_id"]), []).append(
+            insight
+        )
+    opiniones = []
+    for grupo in grupos.values():
+        veces = Counter(insight["accion"] for insight in grupo)
+        opiniones.append(
+            max(
+                grupo, key=lambda i: (veces[i["accion"]], i["confianza"], i["fuente"]["chunk"] or 0)
+            )
+        )
+    return opiniones
 
 
 def normalizado_de_fila(fila) -> dict:
