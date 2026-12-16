@@ -37,6 +37,7 @@ from fantasy_copilot.plantilla import (
 )
 from fantasy_copilot.proveedores import ERRORES_API, describir_error
 from fantasy_copilot.puntos import ErrorPuntos, obtener_puntos
+from fantasy_copilot.recomendaciones import guardar_recomendacion
 from fantasy_copilot.textos import preparar_textos
 from fantasy_copilot.transcripciones import obtener_transcripciones, separar_copias
 from fantasy_copilot.videos import ErrorYouTube, obtener_videos
@@ -281,6 +282,17 @@ def _recomendar(jornada: int, temporada: int, ruta_plantilla: Path, servicios: S
         proveedor=configuracion.proveedor,
         esperar=servicios.esperar,
     )["recomendacion"]
+    if recomendacion["once_recomendado"]:
+        guardar_recomendacion(
+            configuracion.bd_url,
+            recomendacion,
+            plantilla,
+            jornada=jornada,
+            temporada=temporada,
+            proveedor=configuracion.proveedor,
+            modelo=configuracion.modelo_agente,
+            fecha=servicios.ahora() if servicios.ahora else datetime.now().astimezone(),
+        )
 
     print(f"Once recomendado para la jornada {jornada} de la temporada {temporada}\n")
     for jugador in recomendacion["once_recomendado"]:

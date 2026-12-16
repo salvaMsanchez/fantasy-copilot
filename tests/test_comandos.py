@@ -7,10 +7,11 @@ import shutil
 import string
 import subprocess
 import sys
-from dataclasses import dataclass
-from datetime import date
+from dataclasses import dataclass, replace
+from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import anthropic_falso as falso
 import insights_en_base as en_base
@@ -1566,3 +1567,119 @@ def test_un_segundo_recomendar_de_la_jornada_no_pide_los_embeddings_de_sus_insig
     recomendar_j8(capsys, tmp_path, segundo)
 
     assert [t for t in segundo.vectorizados if RAZON_J8 in t] == []
+
+
+# --- La recomendación de cada jornada queda guardada en la base ---------------------------------
+
+J9 = 9
+MODELO_AGENTE = "modelo-agente-prueba"
+AHORA = datetime(2026, 10, 24, 11, 30, tzinfo=ZoneInfo("Europe/Madrid"))
+DESPUES = datetime(2026, 10, 24, 18, 0, tzinfo=ZoneInfo("Europe/Madrid"))
+ID_OFICIAL = {nombre: identificador for identificador, nombre, _ in OFICIALES}
+
+
+@pytest.fixture
+def jornada_9(monkeypatch):
+    """La jornada 9 con un insight normalizado de Raphinha y un modelo del agente reconocible."""
+    monkeypatch.setenv("FANTASY_MODELO_AGENTE", MODELO_AGENTE)
+    guardar_en_base(insight_de_raphinha("Raphinha llega en racha a la jornada 9", J9))
+
+
+def plantilla_en(carpeta, nombre, plantilla=PLANTILLA):
+    ruta = carpeta / nombre
+    ruta.write_text(json.dumps(plantilla, ensure_ascii=False), encoding="utf-8")
+    return ruta
+
+
+def recomendar_j9(capsys, ruta, ahora=AHORA, cliente=None):
+    con = replace(servicios(cliente_openai=cliente), ahora=lambda: ahora)
+    return recomendar(capsys, ruta, jornada=J9, con=con)
+
+
+def recomendaciones_guardadas():
+    """Las filas de la tabla `recomendacion`, de la más antigua a la más reciente.
+
+    `plantilla` es una lista de `{"jugador_id", "posicion"}`; `once`, una lista de `jugador_id`;
+    `advertencias`, una lista de textos; `fecha`, el instante en que se hizo la recomendación.
+    """
+    return en_base.consultar(
+        os.environ["FANTASY_BD_URL"],
+        "SELECT temporada, jornada, plantilla, once, resumen, advertencias, proveedor, modelo,"
+        " fecha FROM recomendacion ORDER BY fecha",
+    )
+
+
+class OpenAIConOnceVacio(OpenAIFalso):
+    """Como `OpenAIFalso`, pero la recomendación final llega sin ningún jugador en el once."""
+
+    def _crear(self, **peticion):
+        esquema = (peticion.get("response_format") or {}).get("json_schema", {}).get("name")
+        if esquema == "recomendacion_once":
+            return _respuesta({"once_recomendado": [], "advertencias": [], "resumen": "Sin once"})
+        return super()._crear(**peticion)
+
+
+def test_recomendar_guarda_en_la_base_la_recomendacion_de_la_jornada_con_sus_datos(
+    capsys, tmp_path, jornada_9
+):
+    recomendar_j9(capsys, plantilla_en(tmp_path, "plantilla.json"))
+
+    [fila] = recomendaciones_guardadas()
+    guardada = {
+        **fila,
+        "plantilla": sorted((j["jugador_id"], j["posicion"]) for j in fila["plantilla"]),
+        "once": sorted(fila["once"]),
+        "advertencias": ADVERTENCIA in fila["advertencias"],
+    }
+    assert guardada == {
+        "temporada": TEMPORADA,
+        "jornada": J9,
+        "plantilla": sorted((ID_OFICIAL[j["nombre"]], j["posicion"]) for j in PLANTILLA),
+        "once": sorted(ID_OFICIAL[j["nombre"]] for j in ONCE),
+        "resumen": RESUMEN_FINAL,
+        "advertencias": True,
+        "proveedor": "openai",
+        "modelo": MODELO_AGENTE,
+        "fecha": AHORA,
+    }
+
+
+def test_repetir_recomendar_con_la_misma_plantilla_en_otro_orden_deja_solo_la_ultima(
+    capsys, tmp_path, jornada_9
+):
+    recomendar_j9(capsys, plantilla_en(tmp_path, "a.json"), ahora=AHORA)
+    reordenada = plantilla_en(tmp_path, "b.json", list(reversed(PLANTILLA)))
+
+    recomendar_j9(capsys, reordenada, ahora=DESPUES)
+
+    assert [fila["fecha"] for fila in recomendaciones_guardadas()] == [DESPUES]
+
+
+def test_con_otra_plantilla_en_la_misma_jornada_se_guardan_las_dos_recomendaciones(
+    capsys, tmp_path, jornada_9
+):
+    recomendar_j9(capsys, plantilla_en(tmp_path, "a.json", PLANTILLA), ahora=AHORA)
+
+    recomendar_j9(capsys, plantilla_en(tmp_path, "b.json", PLANTILLA[:11]), ahora=DESPUES)
+
+    assert [fila["fecha"] for fila in recomendaciones_guardadas()] == [AHORA, DESPUES]
+
+
+@pytest.mark.parametrize(
+    "cliente_que_falla",
+    [
+        pytest.param(OpenAIConOnceVacio, id="once_vacio"),
+        pytest.param(lambda: OpenAIFalso(fallar=True), id="error_de_la_api"),
+    ],
+)
+def test_si_la_recomendacion_falla_no_se_guarda_nada_y_la_anterior_sigue_igual(
+    capsys, tmp_path, jornada_9, cliente_que_falla
+):
+    ruta = plantilla_en(tmp_path, "plantilla.json")
+    recomendar_j9(capsys, ruta, ahora=AHORA)
+    antes = recomendaciones_guardadas()
+    assert len(antes) == 1, "La primera recomendación no se ha guardado"
+
+    recomendar_j9(capsys, ruta, ahora=DESPUES, cliente=cliente_que_falla())
+
+    assert recomendaciones_guardadas() == antes

@@ -1,10 +1,14 @@
 import os
 from datetime import date
+from pathlib import Path
 
 import pytest
+from alembic import command
+from alembic.config import Config
 from sqlalchemy import MetaData, Table, create_engine, inspect, text
 from sqlalchemy.exc import DataError, IntegrityError
 
+import fantasy_copilot.bd
 from fantasy_copilot.comandos import main
 
 URL_TESTS = os.environ.get("FANTASY_BD_TESTS_URL", "").strip()
@@ -160,6 +164,40 @@ def test_sin_conexion_con_la_base_no_muestra_la_contrasena_ni_una_traza(monkeypa
     salida = capturado.out + capturado.err
     assert "secreta" not in salida
     assert "Traceback" not in salida
+
+
+def migrar_hasta(motor, version):
+    """Deja la base con el esquema de una versión anterior, como la dejó un `migrar` antiguo."""
+    configuracion = Config()
+    configuracion.set_main_option(
+        "script_location", str(Path(fantasy_copilot.bd.__file__).parent / "migraciones")
+    )
+    with motor.begin() as conexion:
+        configuracion.attributes["connection"] = conexion
+        command.upgrade(configuracion, version)
+
+
+@requiere_bd
+def test_migrar_una_base_con_el_esquema_anterior_crea_la_tabla_de_recomendaciones(
+    motor, monkeypatch
+):
+    migrar_hasta(motor, "0001")
+
+    codigo = migrar(monkeypatch, URL_TESTS)
+
+    assert (codigo, "recomendacion" in inspect(motor).get_table_names()) == (0, True)
+
+
+@requiere_bd
+def test_migrar_una_base_con_el_esquema_anterior_conserva_los_datos_que_tenia(motor, monkeypatch):
+    migrar_hasta(motor, "0001")
+    jugador(motor)
+
+    migrar(monkeypatch, URL_TESTS)
+
+    with motor.connect() as conexion:
+        jugadores = conexion.execute(text("SELECT temporada, id FROM jugador")).all()
+    assert [tuple(fila) for fila in jugadores] == [(2026, "68290")]
 
 
 @requiere_bd
