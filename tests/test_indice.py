@@ -408,6 +408,55 @@ def test_los_resultados_van_de_menor_a_mayor_distancia():
     assert distancias[0] < distancias[-1]
 
 
+# --- Una opinión por vídeo y jugador en la búsqueda ----------------------------------------------
+
+
+def en_trozo(jugador, chunk, video_id="AT_UTIeNmtI", confianza=0.9):
+    insight = normalizado(jugador, video_id=video_id, razon=f"Razón del trozo {chunk}")
+    return {**insight, "confianza": confianza, "fuente": {**insight["fuente"], "chunk": chunk}}
+
+
+def indexar_todos(insights):
+    """Guarda e indexa todos los insights, como los que quedaron con embedding en la base antes
+    de agruparlos por opinión."""
+    guardar(insights)
+    indice = nuevo_indice()
+    indice.indexar(insights)
+    return indice
+
+
+def test_la_busqueda_devuelve_un_solo_resultado_por_video_y_jugador():
+    indice = indexar_todos(
+        [
+            en_trozo(RAPHINHA, 1, confianza=0.6),
+            en_trozo(RAPHINHA, 2, confianza=0.9),
+            en_trozo(RAPHINHA, 3, confianza=0.7),
+            en_trozo(RAPHINHA, 1, video_id="otrovideo01"),
+        ]
+    )
+
+    resultados = indice.consultar("Raphinha", jornada=12, temporada=2026)
+
+    assert sorted(r["metadatos"]["url"] for r in resultados) == [
+        "https://youtube.com/watch?v=AT_UTIeNmtI",
+        "https://youtube.com/watch?v=otrovideo01",
+    ]
+
+
+def test_los_insights_repetidos_de_un_video_no_quitan_sitio_a_otros_jugadores_en_el_top_k():
+    indice = indexar_todos(
+        [
+            *(en_trozo(RAPHINHA, chunk) for chunk in (1, 2, 3)),
+            en_trozo(LAMINE, 1),
+            en_trozo(OBLAK, 1),
+        ]
+    )
+
+    resultados = indice.consultar("Raphinha", jornada=12, temporada=2026, top_k=2)
+
+    assert [r["metadatos"]["jugador"] for r in resultados] == ["Raphinha", "Lamine Yamal"]
+
+
 def test_indexar_otra_jornada_conserva_los_insights_de_la_anterior():
     guardar(
         [

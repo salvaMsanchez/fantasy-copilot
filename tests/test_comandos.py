@@ -1569,6 +1569,36 @@ def test_un_segundo_recomendar_de_la_jornada_no_pide_los_embeddings_de_sus_insig
     assert [t for t in segundo.vectorizados if RAZON_J8 in t] == []
 
 
+# --- Una opinión por vídeo y jugador ------------------------------------------------------------
+
+
+def raphinha_en_trozo(chunk, confianza):
+    insight = insight_de_raphinha(f"Raphinha, razón del trozo {chunk}", J8)
+    return {**insight, "confianza": confianza, "fuente": {**insight["fuente"], "chunk": chunk}}
+
+
+def test_recomendar_resume_a_raphinha_con_una_sola_opinion_de_sus_tres_insights_de_un_video(
+    capsys, tmp_path
+):
+    trozos = [raphinha_en_trozo(1, 0.6), raphinha_en_trozo(2, 0.9), raphinha_en_trozo(3, 0.7)]
+    guardar_en_base(*trozos)
+    cliente = OpenAIFalso()
+
+    recomendar_j8(capsys, tmp_path, cliente)
+
+    [enviado] = [r["enviado"] for r in cliente.resumenes if r["jugador"] == "Raphinha"]
+    assert sum(t["razon_corta"] in enviado for t in trozos) == 1
+
+
+def test_la_ingesta_guarda_todos_los_insights_extraidos_aunque_repitan_jugador_en_un_video(capsys):
+    otra_mencion = {**INSIGHT_RAFINA, "confianza": 0.6, "quote_original": "Rafiña otra vez"}
+    cliente = OpenAIFalso(extraccion={"marcadoruno": [INSIGHT_RAFINA, otra_mencion]})
+
+    ingesta(capsys, con=servicios(cliente_openai=cliente))
+
+    assert resueltos_en_base() == [("Rafiña", "411295", "videouno01")] * 2
+
+
 # --- La recomendación de cada jornada queda guardada en la base ---------------------------------
 
 J9 = 9

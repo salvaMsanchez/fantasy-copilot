@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import text
 
 from fantasy_copilot.configuracion import cargar_configuracion
-from fantasy_copilot.normalizacion import normalizar_insights
+from fantasy_copilot.normalizacion import leer_normalizados, normalizar_insights
 
 RAPHINHA = {
     "id": "411295",
@@ -1035,3 +1035,98 @@ def test_con_anthropic_un_rechazo_o_un_texto_no_json_elimina_el_nombre_por_respu
     assert resultado["eliminados"] == [
         {"nombre": "la mine", "quote": "la mine es duda", "motivo": "respuesta_no_valida"}
     ]
+
+
+# --- Una opinión por vídeo y jugador oficial al leer los normalizados ----------------------------
+
+OTRO_VIDEO = "OTRO_VIDEO1"
+
+
+def resuelto(chunk, confianza, accion="alinear", jugador=RAPHINHA, oido=None, video_id=None):
+    """Un insight de la jornada 12 ya resuelto a `jugador`, del trozo `chunk` de su vídeo."""
+    oido = oido or jugador["nombre"]
+    video_id = video_id or video_de(12)
+    base = insight(oido, f"Cita de {oido} en el trozo {chunk} de {video_id}")
+    return {
+        **base,
+        "accion": accion,
+        "confianza": confianza,
+        "razon_corta": f"Razón de {oido} en el trozo {chunk} de {video_id}",
+        "jugador_id": jugador["id"],
+        "nombre_transcrito": oido,
+        "fuente": {
+            **base["fuente"],
+            "video_id": video_id,
+            "url": f"https://youtube.com/watch?v={video_id}",
+            "chunk": chunk,
+        },
+    }
+
+
+def opiniones(*insights):
+    """Guarda los insights en la base, en ese orden, y lee los normalizados de la jornada 12."""
+    en_base.guardar_jugadores(url_bd(), 2026, OFICIALES)
+    en_base.guardar_insights(url_bd(), list(insights))
+    return leer_normalizados(url_bd(), 12, 2026)
+
+
+def test_tres_insights_de_un_jugador_en_un_video_dan_una_opinion_con_los_datos_del_mas_confiado():
+    trozos = [resuelto(1, 0.6), resuelto(2, 0.9), resuelto(3, 0.7)]
+
+    [opinion] = opiniones(*trozos)
+
+    assert (
+        opinion["accion"],
+        opinion["confianza"],
+        opinion["razon_corta"],
+        opinion["quote_original"],
+    ) == ("alinear", 0.9, trozos[1]["razon_corta"], trozos[1]["quote_original"])
+
+
+def test_un_jugador_repetido_en_dos_videos_queda_en_una_opinion_por_video():
+    resultado = opiniones(
+        resuelto(1, 0.8),
+        resuelto(2, 0.7),
+        resuelto(1, 0.8, video_id=OTRO_VIDEO),
+        resuelto(2, 0.6, video_id=OTRO_VIDEO),
+    )
+
+    assert sorted(o["fuente"]["video_id"] for o in resultado) == [video_de(12), OTRO_VIDEO]
+
+
+def test_dos_jugadores_repetidos_en_un_video_quedan_en_una_opinion_por_jugador():
+    resultado = opiniones(
+        resuelto(1, 0.8),
+        resuelto(1, 0.7, jugador=LAMINE),
+        resuelto(2, 0.6),
+        resuelto(2, 0.9, jugador=LAMINE),
+    )
+
+    assert sorted(o["jugador_id"] for o in resultado) == sorted([RAPHINHA["id"], LAMINE["id"]])
+
+
+def test_dos_nombres_transcritos_resueltos_al_mismo_jugador_en_un_video_quedan_en_una_opinion():
+    resultado = opiniones(resuelto(1, 0.8, oido="Rafiña"), resuelto(2, 0.7, oido="Raphinha"))
+
+    assert len(resultado) == 1
+
+
+def test_con_dos_alinear_y_un_evitar_mas_confiado_la_opinion_es_alinear():
+    [opinion] = opiniones(
+        resuelto(1, 0.6, "alinear"), resuelto(2, 0.95, "evitar"), resuelto(3, 0.7, "alinear")
+    )
+
+    assert opinion["accion"] == "alinear"
+
+
+def test_con_un_alinear_y_un_evitar_gana_el_de_mayor_confianza_aunque_sea_de_un_trozo_anterior():
+    [opinion] = opiniones(resuelto(1, 0.8, "evitar"), resuelto(2, 0.6, "alinear"))
+
+    assert opinion["accion"] == "evitar"
+
+
+def test_con_un_alinear_y_un_evitar_de_igual_confianza_gana_el_del_trozo_posterior():
+    # Se guarda primero el del trozo posterior: el orden de la base no es el de los trozos.
+    [opinion] = opiniones(resuelto(2, 0.7, "evitar"), resuelto(1, 0.7, "alinear"))
+
+    assert opinion["accion"] == "evitar"
