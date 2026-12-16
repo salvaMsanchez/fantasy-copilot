@@ -1683,3 +1683,47 @@ def test_si_la_recomendacion_falla_no_se_guarda_nada_y_la_anterior_sigue_igual(
     recomendar_j9(capsys, ruta, ahora=DESPUES, cliente=cliente_que_falla())
 
     assert recomendaciones_guardadas() == antes
+
+
+# --- Base a la que le falta alguna migración ----------------------------------------------------
+
+
+def lanzar_j9_sobre_la_primera_migracion(capsys, tmp_path, dejar, comando, con):
+    """Deja la base solo con la primera migración y, para `recomendar`, con los insights
+    normalizados de la jornada 9; después lanza el comando sobre la jornada 9."""
+    dejar()
+    if comando == "ingesta":
+        return ingesta(capsys, jornada=J9, con=con)
+    guardar_en_base(insight_de_raphinha("Raphinha llega en racha a la jornada 9", J9))
+    return recomendar(capsys, plantilla_en(tmp_path, "p.json"), jornada=J9, con=con)
+
+
+@COMANDOS
+def test_si_a_la_base_le_falta_una_migracion_el_comando_termina_con_error_que_pide_migrar(
+    capsys, tmp_path, dejar_solo_la_primera_migracion, comando
+):
+    resultado = lanzar_j9_sobre_la_primera_migracion(
+        capsys, tmp_path, dejar_solo_la_primera_migracion, comando, con=servicios()
+    )
+
+    assert resultado.codigo == 1
+    assert any("fantasy-copilot migrar" in linea for linea in lineas_de_error(resultado))
+    assert "Traceback" not in resultado.errores
+
+
+@COMANDOS
+def test_si_a_la_base_le_falta_una_migracion_el_comando_no_hace_ninguna_peticion_externa(
+    capsys, tmp_path, dejar_solo_la_primera_migracion, comando
+):
+    registro, anthropic_falso = Registro(), anthropic_que_responde()
+
+    with contextlib.suppress(Exception):
+        lanzar_j9_sobre_la_primera_migracion(
+            capsys,
+            tmp_path,
+            dejar_solo_la_primera_migracion,
+            comando,
+            con=registro.servicios(anthropic_falso),
+        )
+
+    assert registro.peticiones + ["anthropic" for _ in anthropic_falso.peticiones] == []

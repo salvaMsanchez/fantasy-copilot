@@ -2,6 +2,8 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import OperationalError
@@ -39,16 +41,30 @@ def comprobar_base(url: str) -> None:
                 raise ErrorSinMigrar(
                     "La base de datos no tiene el esquema: ejecuta antes fantasy-copilot migrar"
                 )
+            aplicadas = set(MigrationContext.configure(conexion).get_current_heads())
+            if aplicadas != set(_ultimas_migraciones()):
+                raise ErrorSinMigrar(
+                    "A la base de datos le faltan migraciones: ejecuta antes fantasy-copilot migrar"
+                )
     except OperationalError as error:
         raise _error_conexion(url) from error
     finally:
         motor.dispose()
 
 
-def migrar(url: str) -> None:
-    """Aplica las migraciones pendientes a la base de `url`."""
+def _configuracion_alembic() -> Config:
     configuracion = Config()
     configuracion.set_main_option("script_location", str(_MIGRACIONES))
+    return configuracion
+
+
+def _ultimas_migraciones() -> tuple[str, ...]:
+    return ScriptDirectory.from_config(_configuracion_alembic()).get_heads()
+
+
+def migrar(url: str) -> None:
+    """Aplica las migraciones pendientes a la base de `url`."""
+    configuracion = _configuracion_alembic()
     motor = crear_motor(url)
     try:
         with motor.begin() as conexion:
