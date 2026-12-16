@@ -1130,3 +1130,125 @@ def test_con_un_alinear_y_un_evitar_de_igual_confianza_gana_el_del_trozo_posteri
     [opinion] = opiniones(resuelto(2, 0.7, "evitar"), resuelto(1, 0.7, "alinear"))
 
     assert opinion["accion"] == "evitar"
+
+
+# --- Alias por temporada -------------------------------------------------------------------------
+
+CITA_CON_ALIAS = "Cita del nombre con alias"
+
+
+def alias_en_base():
+    return [
+        (f["temporada"], f["jugador_id"], f["alias"], f["origen"])
+        for f in en_base.consultar(
+            url_bd(), "SELECT temporada, jugador_id, alias, origen FROM alias ORDER BY id"
+        )
+    ]
+
+
+def guardar_alias(bd, temporada, jugador, alias, origen="confirmado"):
+    en_base.guardar_jugadores(url_bd(), temporada, [jugador])
+    with bd.begin() as conexion:
+        conexion.execute(
+            text(
+                "INSERT INTO alias (temporada, jugador_id, alias, origen)"
+                " VALUES (:temporada, :jugador_id, :alias, :origen)"
+            ),
+            {"temporada": temporada, "jugador_id": jugador["id"], "alias": alias, "origen": origen},
+        )
+
+
+def en_jornada(jornada, oido="Rafiña", cita=CITA_CON_ALIAS):
+    return insight(oido, cita, jornada=jornada)
+
+
+def test_una_sola_resolucion_no_crea_ningun_alias():
+    normalizar([rafina()], OpenAIFalso([("Rafiña", elige("411295"))]))
+
+    assert alias_en_base() == []
+
+
+def test_dos_resoluciones_del_mismo_video_no_crean_ningun_alias():
+    normalizar(
+        [rafina("Primera cita"), rafina("Segunda cita")],
+        OpenAIFalso([("Rafiña", elige("411295"))]),
+    )
+
+    assert alias_en_base() == []
+
+
+def test_un_nombre_resuelto_igual_en_dos_videos_de_jornadas_distintas_queda_como_alias_confirmado():
+    normalizar([en_jornada(7)], OpenAIFalso([("Rafiña", elige("411295"))]), jornada=7)
+    normalizar([en_jornada(8)], OpenAIFalso([("Rafiña", elige("411295"))]), jornada=8)
+
+    assert alias_en_base() == [(2026, "411295", "Rafiña", "confirmado")]
+
+
+def test_un_nombre_resuelto_igual_en_dos_videos_de_la_misma_jornada_queda_como_alias_confirmado():
+    normalizar([rafina(), de_otro_video(rafina())], OpenAIFalso([("Rafiña", elige("411295"))]))
+
+    assert alias_en_base() == [(2026, "411295", "Rafiña", "confirmado")]
+
+
+def test_un_nombre_resuelto_a_jugadores_distintos_en_dos_videos_no_crea_ningun_alias():
+    normalizar([en_jornada(7)], OpenAIFalso([("Rafiña", elige("411295"))]), jornada=7)
+    normalizar([en_jornada(8)], OpenAIFalso([("Rafiña", elige("937958"))]), jornada=8)
+
+    assert alias_en_base() == []
+
+
+@pytest.mark.parametrize("origen", ["confirmado", "manual"])
+def test_un_nombre_con_alias_en_su_temporada_deja_sus_insights_con_el_jugador_del_alias(bd, origen):
+    guardar_alias(bd, 2026, RAPHINHA, "Rafiña", origen)
+
+    normalizar([en_jornada(9)], OpenAIFalso([(CITA_CON_ALIAS, elige("937958"))]), jornada=9)
+
+    assert insights_en_base() == [("Rafiña", "411295")]
+
+
+def test_un_nombre_con_alias_confirmado_no_se_pregunta_al_modelo(bd):
+    guardar_alias(bd, 2026, RAPHINHA, "Rafiña")
+    openai_falso = OpenAIFalso([(CITA_CON_ALIAS, elige("411295"))])
+
+    normalizar([en_jornada(9)], openai_falso, jornada=9)
+
+    assert openai_falso.peticiones == []
+
+
+@pytest.mark.parametrize(
+    "alias, oido, jugador",
+    [
+        ("Rafiña", "rafiña", RAPHINHA),
+        ("Rafiña", "Rafína", RAPHINHA),
+        ("Vini Junior", "Vini   Junior", VINICIUS_JR),
+    ],
+    ids=["mayusculas", "tildes", "espacios_repetidos"],
+)
+def test_el_alias_se_usa_sin_distinguir_mayusculas_tildes_ni_espacios_repetidos(
+    bd, alias, oido, jugador
+):
+    guardar_alias(bd, 2026, jugador, alias)
+
+    normalizar(
+        [en_jornada(9, oido=oido)], OpenAIFalso([(CITA_CON_ALIAS, elige("937958"))]), jornada=9
+    )
+
+    assert insights_en_base() == [(oido, jugador["id"])]
+
+
+def test_un_alias_de_la_temporada_2025_no_se_usa_en_la_temporada_2026(bd):
+    guardar_alias(bd, 2025, RAPHINHA, "Rafiña")
+
+    normalizar([en_jornada(9)], OpenAIFalso([(CITA_CON_ALIAS, elige("937958"))]), jornada=9)
+
+    assert insights_en_base() == [("Rafiña", "937958")]
+
+
+def test_un_nombre_con_alias_de_dos_jugadores_en_la_temporada_se_pregunta_al_modelo(bd):
+    guardar_alias(bd, 2026, RAPHINHA, "Rafiña")
+    guardar_alias(bd, 2026, LAMINE, "Rafiña")
+    openai_falso = OpenAIFalso([(CITA_CON_ALIAS, elige("411295"))])
+
+    normalizar([en_jornada(9)], openai_falso, jornada=9)
+
+    assert [CITA_CON_ALIAS in p["enviado"] for p in openai_falso.peticiones] == [True]

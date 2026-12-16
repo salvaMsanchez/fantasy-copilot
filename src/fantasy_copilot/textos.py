@@ -6,6 +6,8 @@ MAXIMO_SIN_TROCEAR = 15_000
 TAMANO_TROZO = 10_000
 SOLAPE = 500
 
+LETRAS_SIN_DESCOMPOSICION = str.maketrans("øłđ", "old")
+
 CAMPOS_VIDEO = ("canal", "video_id", "titulo", "fecha", "jornada", "temporada", "url")
 
 _ETIQUETA = re.compile(r"\[[^\]]*\]")
@@ -60,3 +62,12 @@ def _trocear(texto: str) -> list[str]:
             inicio -= 1
             solape += 1 + len(palabras[inicio])
     return trozos
+
+
+def clave_nombre(nombre: str) -> str:
+    sin_marcas = "".join(
+        caracter
+        for caracter in unicodedata.normalize("NFKD", nombre)
+        if not unicodedata.combining(caracter)
+    )
+    return " ".join(sin_marcas.casefold().translate(LETRAS_SIN_DESCOMPOSICION).split())
