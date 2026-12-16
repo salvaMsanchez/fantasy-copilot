@@ -1,12 +1,11 @@
 import json
-import unicodedata
 from pathlib import Path
 
 from fantasy_copilot.normalizacion import ResolucionFallida, resolver_con_reintentos
+from fantasy_copilot.textos import clave_nombre
 
 POSICIONES = ("portero", "defensa", "centrocampista", "delantero")
 MINIMO_JUGADORES = 11
-LETRAS_SIN_DESCOMPOSICION = str.maketrans("øłđ", "old")
 
 
 class ErrorPlantilla(Exception):
@@ -166,12 +165,3 @@ def _comprobar_formato(entradas, origen) -> None:
             f"La plantilla de {origen} debe ser una lista de objetos con nombre y posicion, "
             "y equipo opcional"
         )
-
-
-def clave_nombre(nombre: str) -> str:
-    sin_marcas = "".join(
-        caracter
-        for caracter in unicodedata.normalize("NFKD", nombre)
-        if not unicodedata.combining(caracter)
-    )
-    return " ".join(sin_marcas.casefold().translate(LETRAS_SIN_DESCOMPOSICION).split())

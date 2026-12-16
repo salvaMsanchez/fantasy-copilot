@@ -11,10 +11,10 @@ from fantasy_copilot.agente import PREGUNTA, TAMANO_ONCE, TOP_K, recomendar_once
 from fantasy_copilot.indice import identificador
 from fantasy_copilot.insights import ACCIONES, CRITERIOS, extraer_sin_guardar
 from fantasy_copilot.normalizacion import leer_normalizados, resolver_nombre
-from fantasy_copilot.plantilla import POSICIONES, ErrorPlantilla, clave_nombre
+from fantasy_copilot.plantilla import POSICIONES, ErrorPlantilla
 from fantasy_copilot.proveedores import ERRORES_API, describir_error
 from fantasy_copilot.puntos import ErrorPuntos, leer_puntos
-from fantasy_copilot.textos import CAMPOS_VIDEO
+from fantasy_copilot.textos import CAMPOS_VIDEO, clave_nombre
 
 # RAGAS manda telemetría a sus servidores salvo que se desactive, y lo decide una vez por proceso.
 os.environ.setdefault("RAGAS_DO_NOT_TRACK", "true")

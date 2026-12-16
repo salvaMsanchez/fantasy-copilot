@@ -12,7 +12,7 @@ from fantasy_copilot.proveedores import (
     pedir_anthropic,
     texto_anthropic,
 )
-from fantasy_copilot.textos import CAMPOS_VIDEO
+from fantasy_copilot.textos import CAMPOS_VIDEO, clave_nombre
 
 MEDIDAS = (
     fuzz.WRatio,
@@ -137,19 +137,74 @@ def normalizar_insights(
     jugador en los insights de ese nombre, o el nombre en `nombre_eliminado`."""
     motor = crear_motor(bd_url)
     try:
-        return _normalizar(
+        por_alias = _leer_alias(motor, temporada)
+        resultado = _normalizar(
             insights,
             jugadores,
             _Decisiones(motor, jornada, temporada, insights),
             modelo=modelo,
             cliente=cliente,
             proveedor=proveedor,
+            por_alias=por_alias,
         )
+        _confirmar_alias(motor, temporada, {i["nombre_transcrito"] for i in resultado["insights"]})
+        return resultado
     finally:
         motor.dispose()
 
 
-def _normalizar(insights, jugadores, guardadas, *, modelo, cliente, proveedor) -> dict:
+def _leer_alias(motor, temporada: int) -> dict[str, set[str]]:
+    """Los jugadores de cada alias `confirmado` o `manual` de la temporada, por `clave_nombre`."""
+    with motor.connect() as conexion:
+        filas = conexion.execute(
+            text(
+                "SELECT alias, jugador_id FROM alias WHERE temporada = :temporada "
+                "AND origen IN ('confirmado', 'manual')"
+            ),
+            {"temporada": temporada},
+        ).all()
+    por_alias: dict[str, set[str]] = {}
+    for alias, jugador_id in filas:
+        por_alias.setdefault(clave_nombre(alias), set()).add(jugador_id)
+    return por_alias
+
+
+def _confirmar_alias(motor, temporada: int, nombres: set[str]) -> None:
+    """Guarda como alias `confirmado` cada nombre que la temporada tiene resuelto al mismo
+    jugador en al menos dos vídeos y a ningún otro jugador (D39)."""
+    claves = {clave_nombre(nombre): nombre for nombre in nombres}
+    if not claves:
+        return
+    with motor.begin() as conexion:
+        filas = conexion.execute(
+            text(
+                "SELECT DISTINCT i.nombre_transcrito, i.jugador_id, i.video_id FROM insight i "
+                "JOIN video v USING (video_id) "
+                "WHERE v.temporada = :temporada AND i.jugador_id IS NOT NULL"
+            ),
+            {"temporada": temporada},
+        ).all()
+        videos: dict[str, dict[str, set[str]]] = {}
+        for nombre, jugador_id, video_id in filas:
+            clave = clave_nombre(nombre)
+            if clave in claves:
+                videos.setdefault(clave, {}).setdefault(jugador_id, set()).add(video_id)
+        for clave, por_jugador in videos.items():
+            if len(por_jugador) != 1:
+                continue
+            ((jugador_id, de_videos),) = por_jugador.items()
+            if len(de_videos) >= 2:
+                conexion.execute(
+                    text(
+                        "INSERT INTO alias (temporada, jugador_id, alias, origen) "
+                        "VALUES (:temporada, :jugador_id, :alias, 'confirmado') "
+                        "ON CONFLICT (temporada, jugador_id, alias) DO NOTHING"
+                    ),
+                    {"temporada": temporada, "jugador_id": jugador_id, "alias": claves[clave]},
+                )
+
+
+def _normalizar(insights, jugadores, guardadas, *, modelo, cliente, proveedor, por_alias) -> dict:
     decisiones = guardadas.leer()
     por_id = {jugador["id"]: jugador for jugador in jugadores}
     citas = {}
@@ -164,6 +219,10 @@ def _normalizar(insights, jugadores, guardadas, *, modelo, cliente, proveedor) -
             eliminados[nombre] = {"nombre": nombre, "quote": cita, "motivo": "sin_coincidencia"}
         elif decidido in por_id:
             resueltos[nombre] = por_id[decidido]
+        elif len(de_alias := por_alias.get(clave_nombre(nombre), set())) == 1 and (
+            next(iter(de_alias)) in por_id
+        ):
+            resueltos[nombre] = por_id[next(iter(de_alias))]
         else:
             try:
                 jugador_id = resolver_con_reintentos(
