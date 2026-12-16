@@ -648,6 +648,69 @@ def test_la_recomendacion_resume_a_cada_jugador_con_sus_insights_normalizados(ca
     assert any(RAZON_RAFINA in enviado for enviado in de_raphinha)
 
 
+# --- Nombres aproximados en la plantilla: `OpenAIFalso` resuelve «Rafiña» a Raphinha ------------
+
+PLANTILLA_CON_RAFINA = [
+    {**jugador, "nombre": "Rafiña"} if jugador["nombre"] == "Raphinha" else jugador
+    for jugador in PLANTILLA
+]
+LINEA_RAFINA = "Rafiña → Raphinha (FC Barcelona)"
+
+
+class OpenAIQueCuentaOnces(OpenAIFalso):
+    def __init__(self):
+        super().__init__()
+        self.onces = 0
+
+    def _crear(self, **peticion):
+        esquema = (peticion.get("response_format") or {}).get("json_schema", {}).get("name")
+        if esquema == "recomendacion_once":
+            self.onces += 1
+        return super()._crear(**peticion)
+
+
+def test_recomendar_escribe_una_linea_por_cada_nombre_aproximado_con_su_jugador_y_equipo(
+    capsys, tmp_path
+):
+    ingesta(capsys)
+
+    resultado = recomendar(capsys, escribir_plantilla(tmp_path, PLANTILLA_CON_RAFINA))
+
+    asignaciones = [linea.strip() for linea in resultado.salida.splitlines() if "→" in linea]
+    assert asignaciones == [LINEA_RAFINA]
+
+
+def test_recomendar_escribe_las_asignaciones_de_nombres_antes_del_once(capsys, tmp_path):
+    ingesta(capsys)
+
+    resultado = recomendar(capsys, escribir_plantilla(tmp_path, PLANTILLA_CON_RAFINA))
+
+    lineas = resultado.salida.splitlines()
+    asignacion = next((n for n, linea in enumerate(lineas) if LINEA_RAFINA in linea), len(lineas))
+    primera_del_once = min(
+        n
+        for n, linea in enumerate(lineas)
+        if any(justificacion in linea for justificacion in JUSTIFICACION.values())
+    )
+    assert asignacion < primera_del_once
+
+
+def test_un_nombre_de_la_plantilla_que_no_se_resuelve_termina_sin_pedir_la_recomendacion(
+    capsys, tmp_path
+):
+    ingesta(capsys)
+    cliente = OpenAIQueCuentaOnces()
+    plantilla = [*PLANTILLA, {"nombre": "Pepito", "posicion": "delantero"}]
+
+    resultado = recomendar(
+        capsys, escribir_plantilla(tmp_path, plantilla), con=servicios(cliente_openai=cliente)
+    )
+
+    assert resultado.codigo != 0
+    assert "Pepito" in resultado.errores
+    assert cliente.onces == 0
+
+
 def test_una_segunda_ingesta_aprovecha_lo_guardado_sin_volver_a_consultar_los_servicios(
     capsys,
 ):

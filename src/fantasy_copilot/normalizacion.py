@@ -115,7 +115,7 @@ parcial de una sola palabra no basta.
 Es mejor eliminar un nombre que resolverlo mal."""
 
 
-class _ResolucionFallida(Exception):
+class ResolucionFallida(Exception):
     def __init__(self, motivo: str) -> None:
         super().__init__(motivo)
         self.motivo = motivo
@@ -165,10 +165,10 @@ def _normalizar(insights, jugadores, guardadas, *, modelo, cliente, proveedor) -
             resueltos[nombre] = por_id[decidido]
         else:
             try:
-                jugador_id = _resolver_con_reintentos(
+                jugador_id = resolver_con_reintentos(
                     nombre, cita, jugadores, modelo=modelo, cliente=cliente, proveedor=proveedor
                 )
-            except _ResolucionFallida as fallo:
+            except ResolucionFallida as fallo:
                 eliminados[nombre] = {"nombre": nombre, "quote": cita, "motivo": fallo.motivo}
             else:
                 if jugador_id in por_id:
@@ -350,7 +350,7 @@ def _candidatos(nombre: str, jugadores: list[dict]) -> list[dict]:
     return list(candidatos.values())
 
 
-def _resolver_con_reintentos(nombre, cita, jugadores, *, modelo, cliente, proveedor):
+def resolver_con_reintentos(nombre, cita, jugadores, *, modelo, cliente, proveedor):
     # Con OpenAI se conserva el comportamiento anterior: un solo intento y siempre error_api.
     con_anthropic = proveedor == "anthropic"
     for _ in range(INTENTOS if con_anthropic else 1):
@@ -362,7 +362,7 @@ def _resolver_con_reintentos(nombre, cita, jugadores, *, modelo, cliente, provee
             motivo = "error_api"
         except (ValueError, TypeError, KeyError):
             motivo = "respuesta_no_valida" if con_anthropic else "error_api"
-    raise _ResolucionFallida(motivo)
+    raise ResolucionFallida(motivo)
 
 
 def resolver_nombre(
