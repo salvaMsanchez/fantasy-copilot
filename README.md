@@ -106,7 +106,7 @@ cp plantilla.ejemplo.json plantilla.json
 fantasy-copilot recomendar --jornada 12 --temporada 2026 --plantilla plantilla.json
 ```
 
-Necesita haber ejecutado antes la ingesta de esa jornada y temporada. Imprime los once jugadores con su posición, confianza y justificación, seguidos de las advertencias y de un resumen.
+Necesita haber ejecutado antes la ingesta de esa jornada y temporada. Imprime los once jugadores con su posición, confianza y justificación, seguidos de las advertencias y de un resumen. La recomendación queda guardada en la base, una por jornada, temporada y plantilla: repetir el comando con la misma plantilla la sustituye.
 
 ### Formato de la plantilla
 
