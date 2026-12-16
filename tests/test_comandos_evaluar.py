@@ -19,6 +19,7 @@ from sqlalchemy import create_engine, text
 
 from fantasy_copilot.comandos import Servicios, main
 from fantasy_copilot.evaluacion import ErrorConjunto, evaluar_extraccion
+from fantasy_copilot.recomendaciones import guardar_recomendacion
 
 URL_TESTS = os.environ.get("FANTASY_BD_TESTS_URL", "").strip()
 TEMPORADA = 2026
@@ -1478,3 +1479,207 @@ def test_si_a_la_base_le_falta_una_migracion_evaluar_no_escribe_ningun_informe(
         pass
 
     assert informes(datos) == []
+
+
+# --- Recomendaciones guardadas ------------------------------------------------------------------
+# Se guardan con `guardar_recomendacion`, como las deja `fantasy-copilot recomendar`. Con el once
+# `ONCE`, la de la jornada 3 da 36 puntos frente a 38 del mejor once (0,947) y 34 de la elección
+# simple; sin Nico Williams, que puntúa 4, el once es inválido y suma 32.
+
+PLANTILLA_GUARDADA = [
+    {"nombre": nombre, "jugador_id": identificador, "equipo": "FC Barcelona", "posicion": posicion}
+    for identificador, nombre, _, posicion in OFICIALES
+]
+ONCE_INVALIDO = [n for n in ONCE if n != "Nico Williams"]
+
+
+def guardar_recomendada(jornada, once=ONCE):
+    guardar_recomendacion(
+        URL_TESTS,
+        {
+            "once_recomendado": [
+                {
+                    "jugador": nombre,
+                    "posicion": POSICION[nombre],
+                    "confianza": 0.75,
+                    "justificacion": "En forma",
+                }
+                for nombre in once
+            ],
+            "advertencias": [],
+            "resumen": "Once guardado",
+        },
+        PLANTILLA_GUARDADA,
+        jornada=jornada,
+        temporada=TEMPORADA,
+        proveedor="openai",
+        modelo=MODELOS["FANTASY_MODELO_AGENTE"],
+        fecha=AHORA,
+    )
+
+
+def guardar_puntos_de(jornada, **puntos):
+    """Puntos de la jornada para toda la plantilla: 0 salvo los indicados por nombre de pila."""
+    por_nombre = {nombre: 0 for nombre in NOMBRES}
+    for clave, valor in puntos.items():
+        por_nombre[next(n for n in NOMBRES if n.split()[0] == clave)] = valor
+    motor = create_engine(URL_TESTS)
+    try:
+        with motor.begin() as conexion:
+            for nombre, valor in por_nombre.items():
+                conexion.execute(
+                    text(
+                        "INSERT INTO puntos (temporada, jornada, jugador_id, nombre, puntos)"
+                        " VALUES (:temporada, :jornada, :jugador_id, :nombre, :puntos)"
+                    ),
+                    {
+                        "temporada": TEMPORADA,
+                        "jornada": jornada,
+                        "jugador_id": ID[nombre],
+                        "nombre": nombre,
+                        "puntos": valor,
+                    },
+                )
+    finally:
+        motor.dispose()
+
+
+def preparar_sin_casos_de_recomendacion(datos):
+    """Los conjuntos de nombres y extracción y la lista oficial, sin puntos de ninguna jornada."""
+    preparar(datos, sin=("recomendacion",), sin_puntos=tuple(PUNTOS))
+
+
+def muestra_media(texto, valor):
+    return any(
+        "media" in linea.lower() and muestra_fraccion(linea, valor) for linea in texto.splitlines()
+    )
+
+
+_SALTADA = re.compile(r"salt|provisional|sin puntos|definitiv", re.IGNORECASE)
+
+
+def avisos_de_la_jornada_3(resultado):
+    return [
+        linea
+        for linea in (resultado.salida + resultado.errores).splitlines()
+        if _SALTADA.search(linea) and muestra_entero(linea, 3) and muestra_entero(linea, TEMPORADA)
+    ]
+
+
+def test_sin_recomendaciones_guardadas_el_informe_lo_dice(capsys, datos):
+    preparar(datos)
+
+    evaluar(capsys)
+
+    sin_guardadas = re.compile(
+        r"(no hay|ninguna|sin)\b.*\bguardad|guardad.*\b(no hay|ninguna)\b", re.IGNORECASE
+    )
+    assert any(sin_guardadas.search(linea) for linea in informe(datos).splitlines()), informe(datos)
+
+
+def test_el_informe_da_una_fila_por_recomendacion_guardada_con_sus_puntos_y_proporcion(
+    capsys, datos
+):
+    preparar(datos)
+    guardar_recomendada(3)
+
+    evaluar(capsys)
+
+    filas = [
+        linea
+        for linea in informe(datos).splitlines()
+        if all(muestra_entero(linea, cifra) for cifra in (3, TEMPORADA, 36, 38, 34))
+        and muestra_fraccion(linea, 36 / 38)
+    ]
+    assert len(filas) == 1, informe(datos)
+
+
+def test_medir_las_recomendaciones_guardadas_no_pide_el_once_al_modelo(capsys, datos):
+    preparar(datos)
+    guardar_recomendada(3)
+    cliente = OpenAIFalso()
+
+    evaluar(capsys, con=servicios(cliente=cliente))
+
+    assert cliente.onces == 1
+
+
+def test_el_informe_da_la_media_de_las_proporciones_de_las_recomendaciones_guardadas(capsys, datos):
+    preparar_sin_casos_de_recomendacion(datos)
+    guardar_puntos_de(1, Pedri=20, Augusto=16)
+    guardar_puntos_de(2, Pedri=30, Augusto=10)
+    guardar_recomendada(1)
+    guardar_recomendada(2)
+
+    evaluar(capsys)
+
+    assert muestra_media(informe(datos), (20 / 36 + 30 / 40) / 2), informe(datos)
+
+
+def test_una_recomendacion_guardada_con_puntos_provisionales_se_salta_con_aviso_de_su_jornada(
+    capsys, datos
+):
+    preparar(datos, sin_puntos=(3,))
+    provisional = pagina_puntos(3).replace(
+        "Lunes, 12 de octubre del 2026", "Martes, 20 de octubre del 2026"
+    )
+    guardar_recomendada(3)
+
+    resultado = evaluar(capsys, con=servicios(futbolfantasy=WebFalsa({url_puntos(3): provisional})))
+
+    assert resultado.codigo == 0, resultado.errores
+    assert avisos_de_la_jornada_3(resultado), resultado.salida + resultado.errores
+
+
+def test_una_recomendacion_guardada_sin_puntos_de_su_jornada_se_salta_con_aviso_de_su_jornada(
+    capsys, datos
+):
+    preparar(datos, sin_puntos=(3,))
+    guardar_recomendada(3)
+
+    resultado = evaluar(capsys, con=servicios(futbolfantasy=WebFalsa({})))
+
+    assert resultado.codigo == 0, resultado.errores
+    assert avisos_de_la_jornada_3(resultado), resultado.salida + resultado.errores
+
+
+def test_una_recomendacion_guardada_saltada_no_entra_en_la_media(capsys, datos):
+    preparar_sin_casos_de_recomendacion(datos)
+    guardar_puntos_de(1, Pedri=12, Augusto=28)
+    guardar_recomendada(1)
+    guardar_recomendada(2)
+    provisional = pagina_puntos(2).replace(
+        "Lunes, 12 de octubre del 2026", "Martes, 20 de octubre del 2026"
+    )
+
+    evaluar(capsys, con=servicios(futbolfantasy=WebFalsa({url_puntos(2): provisional})))
+
+    assert muestra_media(informe(datos), 12 / 40), informe(datos)
+
+
+def test_un_once_guardado_con_menos_de_11_jugadores_sale_marcado_como_invalido(capsys, datos):
+    preparar(datos)
+    guardar_recomendada(3, once=ONCE_INVALIDO)
+
+    evaluar(capsys)
+
+    invalido = re.compile(r"inv[aá]lid|no v[aá]lid", re.IGNORECASE)
+    filas = [
+        linea
+        for linea in informe(datos).splitlines()
+        if all(muestra_entero(linea, cifra) for cifra in (3, TEMPORADA, 32, 38))
+        and invalido.search(linea)
+    ]
+    assert len(filas) == 1, informe(datos)
+
+
+def test_un_once_guardado_invalido_entra_en_la_media_con_su_proporcion(capsys, datos):
+    preparar_sin_casos_de_recomendacion(datos)
+    guardar_puntos_de(1, Pedri=20, Augusto=16)
+    guardar_puntos_de(2, Pedri=30, Augusto=10)
+    guardar_recomendada(1)
+    guardar_recomendada(2, once=ONCE_INVALIDO)
+
+    evaluar(capsys)
+
+    assert muestra_media(informe(datos), (20 / 36 + 30 / 40) / 2), informe(datos)

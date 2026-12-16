@@ -158,6 +158,8 @@ Los conjuntos van en `datos/evaluacion/`, fuera de git. Basta con uno; los que f
 
 El informe da la precisión y la cobertura de los nombres y de la extracción, el porcentaje de nombres eliminados, la recuperación del índice, los puntos del once recomendado frente al mejor once posible y a una elección simple por media de puntos, la fidelidad de los insights y de los resúmenes, y las afirmaciones que el juez no ve respaldadas.
 
+Además mide cada recomendación que guardó `recomendar` cuya jornada ya tiene puntos definitivos, sin volver a llamar al modelo: sus puntos frente al mejor once y a la elección simple, y la proporción media. Las que aún no tienen puntos definitivos se saltan con un aviso.
+
 ## Fuentes de datos y uso
 
 - **Transcripciones:** proceden de vídeos públicos de YouTube de los canales de análisis [Carrasco](https://www.youtube.com/channel/UCu7ZOzCUgWpvvJzYAdnw0_Q) y [Jornada Perfecta](https://www.youtube.com/channel/UCvMw41zGXyYYPDvyXcHZfug). Cada insight guarda el enlace al vídeo del que sale.

@@ -63,5 +63,21 @@ def guardar_recomendacion(
         motor.dispose()
 
 
+def leer_recomendaciones(bd_url: str) -> list[dict]:
+    """Las recomendaciones guardadas, por temporada y jornada."""
+    motor = crear_motor(bd_url)
+    try:
+        with motor.connect() as conexion:
+            filas = conexion.execute(
+                text(
+                    "SELECT temporada, jornada, plantilla, once, fecha FROM recomendacion "
+                    "ORDER BY temporada, jornada, fecha"
+                )
+            ).all()
+    finally:
+        motor.dispose()
+    return [dict(fila._mapping) for fila in filas]
+
+
 def clave_plantilla(plantilla: list[dict]) -> str:
     return ",".join(sorted(jugador["jugador_id"] for jugador in plantilla))
