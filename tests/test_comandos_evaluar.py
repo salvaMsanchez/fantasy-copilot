@@ -497,7 +497,10 @@ class OpenAIFalso:
             self.extracciones[marca] += 1
             return _respuesta({"insights": EXTRAIDOS[marca]})
         if esquema == "jugador_resuelto":
-            elegido = next(obtenido for _, cita, _, obtenido in CONJUNTO_NOMBRES if cita in enviado)
+            elegido = next(
+                (obtenido for _, cita, _, obtenido in CONJUNTO_NOMBRES if cita in enviado),
+                ID["Raphinha"] if "Rafiña" in enviado else None,
+            )
             return _respuesta({"jugador_id": elegido})
         if esquema == "resumen_jugador":
             return self._resumir(enviado)
@@ -984,6 +987,24 @@ def test_cada_caso_de_recomendacion_se_recomienda_una_sola_vez(capsys, datos):
     assert cliente.onces == 2
 
 
+def test_un_caso_con_un_nombre_aproximado_en_la_plantilla_se_recomienda(capsys, datos):
+    preparar(datos)
+    plantilla = [
+        {**jugador, "nombre": "Rafiña"} if jugador["nombre"] == "Raphinha" else jugador
+        for jugador in PLANTILLA
+    ]
+    escribir_conjunto(
+        datos,
+        "recomendacion",
+        {"casos": [{"temporada": TEMPORADA, "jornada": 2, "plantilla": plantilla}]},
+    )
+    cliente = OpenAIFalso()
+
+    evaluar(capsys, con=servicios(cliente=cliente))
+
+    assert cliente.onces == 1
+
+
 def test_se_descargan_los_puntos_que_faltan_de_la_jornada_y_las_anteriores_y_no_los_guardados(
     capsys, datos
 ):
@@ -1071,7 +1092,11 @@ def test_un_conjunto_de_nombres_o_recomendacion_danado_termina_con_codigo_1_nomb
     assert informes(datos) == []
 
 
-@pytest.mark.parametrize("conjunto, contenido, nombrados", DANADOS)
+# Un jugador fuera de la lista oficial se consulta a la resolución de nombres antes de rechazarse.
+DANADOS_SIN_CONSULTAR_NOMBRES = DANADOS[:2]
+
+
+@pytest.mark.parametrize("conjunto, contenido, nombrados", DANADOS_SIN_CONSULTAR_NOMBRES)
 def test_un_conjunto_de_nombres_o_recomendacion_danado_no_hace_ninguna_peticion_a_openai(
     capsys, datos, conjunto, contenido, nombrados
 ):

@@ -123,7 +123,9 @@ Un fichero JSON con la lista de jugadores de tu equipo, como `plantilla.ejemplo.
 
 - Al menos 11 jugadores, sin repetir ninguno.
 - `posicion` es la de fantasy: `portero`, `defensa`, `centrocampista` o `delantero`.
-- `nombre` es el de la lista oficial de Transfermarkt. Se compara sin distinguir mayúsculas ni tildes: `"goncalo guedes"` vale por `Gonçalo Guedes`. Si un nombre no está, coincide con dos jugadores o se repite, el comando termina con un mensaje que lo indica.
+- `nombre` puede ser aproximado (`"Vini Jr"`, `"Kubo"`): si no coincide con el oficial sin contar mayúsculas ni tildes, se resuelve con el mismo modelo que los nombres de la ingesta, y `recomendar` escribe a qué jugador se ha asignado (`Vini Jr → Vinícius Júnior (Real Madrid CF)`).
+- `equipo` es opcional, con el nombre que figura en la lista oficial (`"CA Osasuna"`): limita la búsqueda a ese equipo y deshace los nombres repetidos.
+- `nombre` se compara primero con la lista oficial de Transfermarkt sin distinguir mayúsculas ni tildes: `"goncalo guedes"` vale por `Gonçalo Guedes`. Si un nombre no se resuelve, coincide con dos jugadores o se repite, el comando termina con un mensaje que lo indica.
 
 ### 3. Evaluación
 

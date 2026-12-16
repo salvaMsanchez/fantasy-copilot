@@ -1,6 +1,7 @@
 import json
 import re
 
+import anthropic_falso as falso
 import pytest
 
 from fantasy_copilot.plantilla import ErrorPlantilla, cargar_plantilla
@@ -191,3 +192,184 @@ def test_dos_oficiales_que_solo_difieren_en_una_letra_barrada_producen_error_de_
     mensaje = str(error.value).replace(str(ruta), "")
     assert "Martin Odegaard" in mensaje
     assert re.search(r"(?i)ambig[uü]", mensaje)
+
+
+# --- Nombres aproximados: se resuelven con la resolución de nombres de la ingesta ----------------
+
+VINICIUS = oficial("100", "Vinícius Júnior", "Extremo izquierdo", "Real Madrid CF")
+KUBO = oficial("101", "Takefusa Kubo", "Extremo derecho", "Real Sociedad")
+RAUL_OSASUNA = oficial("102", "Raúl García", "Delantero centro", "CA Osasuna")
+RAUL_BETIS = oficial("103", "Raúl García", "Delantero centro", "Real Betis")
+OFICIALES_CON_APROXIMADOS = [*JUGADORES_OFICIALES, VINICIUS, KUBO, RAUL_OSASUNA, RAUL_BETIS]
+
+
+def elige(jugador_id):
+    return falso.en_json({"jugador_id": jugador_id})
+
+
+def ruta_y_cargar(tmp_path, extra, responder):
+    """Carga la plantilla válida más las entradas `extra`, con el modelo de Anthropic falso."""
+    anthropic_falso = falso.AnthropicFalso(responder)
+    ruta = escribir(tmp_path, [*PLANTILLA_VALIDA, *extra])
+
+    def cargar_con_modelo():
+        return cargar_plantilla(
+            ruta,
+            OFICIALES_CON_APROXIMADOS,
+            modelo="claude-de-prueba",
+            cliente=anthropic_falso.cliente(),
+            proveedor="anthropic",
+        )
+
+    return ruta, cargar_con_modelo, anthropic_falso
+
+
+def cargar_con_modelo(tmp_path, extra, responder):
+    _, cargar_con, anthropic_falso = ruta_y_cargar(tmp_path, extra, responder)
+    return cargar_con(), anthropic_falso
+
+
+def error_con_modelo(tmp_path, extra, responder):
+    ruta, cargar_con, _ = ruta_y_cargar(tmp_path, extra, responder)
+    with pytest.raises(ErrorPlantilla) as error:
+        cargar_con()
+    return str(error.value).replace(str(ruta), "")
+
+
+def test_un_nombre_que_coincide_sin_mayusculas_ni_tildes_se_resuelve_sin_llamar_al_modelo(
+    tmp_path,
+):
+    _, anthropic_falso = cargar_con_modelo(
+        tmp_path,
+        [{"nombre": "vinicius junior", "posicion": "delantero"}],
+        falso.en_orden(elige("100")),
+    )
+
+    assert anthropic_falso.peticiones == []
+
+
+def test_un_nombre_aproximado_se_resuelve_al_jugador_que_devuelve_la_resolucion_de_nombres(
+    tmp_path,
+):
+    responder = falso.por_marcas([("Vini Jr", elige("100")), ("Kubo", elige("101"))])
+
+    plantilla, _ = cargar_con_modelo(
+        tmp_path,
+        [
+            {"nombre": "Vini Jr", "posicion": "delantero"},
+            {"nombre": "Kubo", "posicion": "centrocampista"},
+        ],
+        responder,
+    )
+
+    assert [(j["jugador_id"], j["nombre"]) for j in plantilla[-2:]] == [
+        ("100", "Vinícius Júnior"),
+        ("101", "Takefusa Kubo"),
+    ]
+
+
+def test_un_nombre_que_la_resolucion_no_encuentra_rechaza_la_plantilla_nombrando_la_entrada(
+    tmp_path,
+):
+    mensaje = error_con_modelo(
+        tmp_path, [{"nombre": "Pepito", "posicion": "delantero"}], falso.en_orden(elige(None))
+    )
+
+    assert "Pepito" in mensaje
+
+
+def test_si_la_api_falla_tras_sus_reintentos_la_plantilla_se_rechaza_nombrando_la_entrada(
+    tmp_path,
+):
+    mensaje = error_con_modelo(
+        tmp_path, [{"nombre": "Pepito", "posicion": "delantero"}], falso.en_orden(falso.error_api())
+    )
+
+    assert "Pepito" in mensaje
+
+
+def test_dos_entradas_que_se_resuelven_al_mismo_jugador_rechazan_la_plantilla(tmp_path):
+    mensaje = error_con_modelo(
+        tmp_path,
+        [
+            {"nombre": "Kubo", "posicion": "centrocampista"},
+            {"nombre": "Takefusa Kubo", "posicion": "centrocampista"},
+        ],
+        falso.por_marcas([("Kubo", elige("101"))]),
+    )
+
+    assert "Kubo" in mensaje
+
+
+def test_una_entrada_con_equipo_se_resuelve_al_jugador_de_ese_equipo(tmp_path):
+    # Si el modelo ve los dos Raúl García, elige el del Betis: solo acierta si se usa el equipo.
+    def responder(peticion):
+        enviado = falso.enviado(peticion)
+        solo_osasuna = "CA Osasuna" in enviado and "Real Betis" not in enviado
+        return elige("102" if solo_osasuna else "103")
+
+    plantilla, _ = cargar_con_modelo(
+        tmp_path,
+        [{"nombre": "Raúl García", "posicion": "delantero", "equipo": "CA Osasuna"}],
+        responder,
+    )
+
+    assert plantilla[-1]["jugador_id"] == "102"
+
+
+RAUL_TRASPASADO = {
+    "id": "110",
+    "nombre": "Raúl García",
+    "posicion": "Delantero centro",
+    "equipo": "Real Betis",
+    "equipos": ["Real Betis", "CA Osasuna"],
+}
+
+
+def cargar_con_traspasado(tmp_path, entrada, responder):
+    ruta = escribir(tmp_path, [*PLANTILLA_VALIDA, entrada])
+    return cargar_plantilla(
+        ruta,
+        [*JUGADORES_OFICIALES, RAUL_TRASPASADO],
+        modelo="claude-de-prueba",
+        cliente=falso.AnthropicFalso(responder).cliente(),
+        proveedor="anthropic",
+    )
+
+
+def test_un_jugador_traspasado_se_resuelve_con_el_equipo_que_no_es_el_actual(tmp_path):
+    plantilla = cargar_con_traspasado(
+        tmp_path,
+        {"nombre": "Raúl García", "posicion": "delantero", "equipo": "CA Osasuna"},
+        falso.en_orden(elige("110")),
+    )
+
+    assert plantilla[-1]["jugador_id"] == "110"
+
+
+def test_un_nombre_aproximado_de_un_jugador_traspasado_se_resuelve_con_su_equipo_anterior(
+    tmp_path,
+):
+    # El modelo solo elige al jugador si se lo ofrecen como candidato.
+    def responder(peticion):
+        return elige("110" if "Raúl García" in falso.enviado(peticion) else None)
+
+    plantilla = cargar_con_traspasado(
+        tmp_path,
+        {"nombre": "R. García", "posicion": "delantero", "equipo": "CA Osasuna"},
+        responder,
+    )
+
+    assert plantilla[-1]["jugador_id"] == "110"
+
+
+def test_si_el_jugador_resuelto_es_de_otro_equipo_la_plantilla_se_rechaza_nombrando_la_entrada(
+    tmp_path,
+):
+    mensaje = error_con_modelo(
+        tmp_path,
+        [{"nombre": "Kubo", "posicion": "centrocampista", "equipo": "CA Osasuna"}],
+        falso.en_orden(elige("101")),
+    )
+
+    assert "Kubo" in mensaje

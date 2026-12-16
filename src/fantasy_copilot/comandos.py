@@ -29,7 +29,12 @@ from fantasy_copilot.indice import ErrorInsightNoNormalizado, Indice
 from fantasy_copilot.insights import extraer_insights
 from fantasy_copilot.jugadores import ErrorTransfermarkt, obtener_jugadores
 from fantasy_copilot.normalizacion import leer_normalizados, normalizar_insights
-from fantasy_copilot.plantilla import ErrorPlantilla, cargar_plantilla, resolver_plantilla
+from fantasy_copilot.plantilla import (
+    ErrorPlantilla,
+    asignar_plantilla,
+    leer_entradas,
+    resolver_plantilla,
+)
 from fantasy_copilot.proveedores import ERRORES_API, describir_error
 from fantasy_copilot.puntos import ErrorPuntos, obtener_puntos
 from fantasy_copilot.textos import preparar_textos
@@ -248,7 +253,19 @@ def _recomendar(jornada: int, temporada: int, ruta_plantilla: Path, servicios: S
         cliente=servicios.transfermarkt,
         esperar=servicios.esperar,
     )
-    plantilla = cargar_plantilla(ruta_plantilla, jugadores)
+    plantilla, aproximados = asignar_plantilla(
+        leer_entradas(ruta_plantilla),
+        jugadores,
+        origen=ruta_plantilla,
+        modelo=configuracion.modelo_normalizacion,
+        cliente=texto,
+        proveedor=configuracion.proveedor,
+    )
+    if aproximados:
+        print("Nombres de la plantilla asignados a jugadores oficiales:")
+        for asignado in aproximados:
+            print(f"{asignado['escrito']} → {asignado['nombre']} ({asignado['equipo']})")
+        print()
 
     indice = Indice(
         cliente=openai, modelo=configuracion.modelo_embeddings, bd_url=configuracion.bd_url
@@ -330,7 +347,8 @@ def _evaluar(servicios: Servicios) -> None:
             "No hay ningún conjunto etiquetado; se esperaban "
             + ", ".join(str(fichero) for fichero in ficheros.values())
         )
-    # Se validan todos los conjuntos antes de pedir nada a los modelos.
+    # Se validan todos los conjuntos antes de pedir nada a los modelos, salvo los nombres
+    # aproximados de las plantillas, que necesitan el de nombres.
     conjuntos = {
         conjunto: leer_conjunto(datos_dir, conjunto)
         for conjunto, fichero in ficheros.items()
@@ -352,7 +370,12 @@ def _evaluar(servicios: Servicios) -> None:
             jugadores = jugadores_de(caso["temporada"])
             try:
                 plantilla = resolver_plantilla(
-                    caso["plantilla"], jugadores, origen=f"{ficheros['recomendacion']}"
+                    caso["plantilla"],
+                    jugadores,
+                    origen=f"{ficheros['recomendacion']}",
+                    modelo=configuracion.modelo_normalizacion,
+                    cliente=texto,
+                    proveedor=configuracion.proveedor,
                 )
             except ErrorPlantilla as error:
                 raise ErrorConjunto(
