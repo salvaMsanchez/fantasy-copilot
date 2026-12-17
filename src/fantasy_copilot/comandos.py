@@ -28,7 +28,7 @@ from fantasy_copilot.evaluacion import (
 )
 from fantasy_copilot.indice import ErrorInsightNoNormalizado, Indice
 from fantasy_copilot.insights import extraer_insights
-from fantasy_copilot.jugadores import ErrorTransfermarkt, obtener_jugadores
+from fantasy_copilot.jugadores import ErrorTransfermarkt, leer_jugadores, obtener_jugadores
 from fantasy_copilot.normalizacion import leer_normalizados, normalizar_insights
 from fantasy_copilot.plantilla import (
     ErrorPlantilla,
@@ -39,6 +39,13 @@ from fantasy_copilot.plantilla import (
 from fantasy_copilot.proveedores import ERRORES_API, describir_error
 from fantasy_copilot.puntos import ErrorPuntos, obtener_puntos
 from fantasy_copilot.recomendaciones import guardar_recomendacion, leer_recomendaciones
+from fantasy_copilot.revision import (
+    ErrorRevision,
+    aplicar_revision,
+    escribir_revision,
+    leer_revision,
+    ruta_revision,
+)
 from fantasy_copilot.textos import preparar_textos
 from fantasy_copilot.transcripciones import obtener_transcripciones, separar_copias
 from fantasy_copilot.videos import ErrorYouTube, obtener_videos
@@ -62,6 +69,7 @@ ERRORES_PREVISTOS = (
     ErrorPlantilla,
     ErrorRecomendacion,
     ErrorConjunto,
+    ErrorRevision,
     *ERRORES_API,
 )
 
@@ -115,6 +123,12 @@ def main(argv: list[str] | None = None, servicios: Servicios | None = None) -> i
     argumentos = parser.parse_args(argv)
     if argumentos.comando == "recomendar" and not argumentos.plantilla.is_file():
         parser.error(f"--plantilla: no existe el fichero {argumentos.plantilla}")
+    if (
+        argumentos.comando == "revisar"
+        and argumentos.aplicar is None
+        and (argumentos.jornada is None or argumentos.temporada is None)
+    ):
+        parser.error("revisar necesita --jornada y --temporada, o --aplicar")
 
     servicios = servicios or _servicios_reales()
     try:
@@ -126,6 +140,8 @@ def main(argv: list[str] | None = None, servicios: Servicios | None = None) -> i
             _migrar()
         elif argumentos.comando == "importar":
             _importar()
+        elif argumentos.comando == "revisar":
+            _revisar(argumentos)
         else:
             _recomendar(argumentos.jornada, argumentos.temporada, argumentos.plantilla, servicios)
     except (_ErrorComando, *ERRORES_PREVISTOS) as error:
@@ -156,6 +172,12 @@ def _parser() -> argparse.ArgumentParser:
     subcomandos.add_parser(
         "evaluar", help="Evalúa el pipeline con los conjuntos etiquetados y escribe un informe"
     )
+    revisar = subcomandos.add_parser(
+        "revisar", help="Escribe los nombres eliminados de una jornada o aplica su revisión"
+    )
+    revisar.add_argument("--jornada", type=_jornada)
+    revisar.add_argument("--temporada", type=int, help="Año en que empieza la temporada")
+    revisar.add_argument("--aplicar", type=Path, help="Fichero de revisión ya rellenado")
     return parser
 
 
@@ -306,6 +328,45 @@ def _recomendar(jornada: int, temporada: int, ruta_plantilla: Path, servicios: S
         for advertencia in recomendacion["advertencias"]:
             print(f"- {advertencia}")
     print(f"\nResumen: {recomendacion['resumen']}")
+
+
+def _revisar(argumentos) -> None:
+    configuracion = cargar_configuracion()
+    _comprobar_base(configuracion)
+
+    def jugadores_de(temporada: int) -> list[dict]:
+        jugadores = leer_jugadores(configuracion.bd_url, temporada)
+        if not jugadores:
+            raise _ErrorComando(
+                f"La base no tiene la lista oficial de la temporada {temporada}: "
+                "ejecuta antes la ingesta de alguna de sus jornadas"
+            )
+        return jugadores
+
+    if argumentos.aplicar is not None:
+        revision = leer_revision(argumentos.aplicar)
+        aplicadas = aplicar_revision(
+            configuracion.bd_url,
+            revision,
+            jugadores=jugadores_de(revision["temporada"]),
+            origen=argumentos.aplicar,
+        )
+        print(f"Correcciones aplicadas: {aplicadas}")
+        return
+    ruta = ruta_revision(
+        Path(configuracion.datos_dir), argumentos.jornada, argumentos.temporada
+    ).resolve()
+    escritos = escribir_revision(
+        configuracion.bd_url,
+        ruta,
+        jornada=argumentos.jornada,
+        temporada=argumentos.temporada,
+        jugadores=jugadores_de(argumentos.temporada),
+    )
+    if not escritos:
+        print("No hay nombres eliminados en esa jornada: no se escribe ningún fichero")
+        return
+    print(f"Nombres eliminados para revisar: {escritos}, en {ruta}")
 
 
 def _comprobar_base(configuracion) -> None:

@@ -63,6 +63,22 @@ Para pasar a la base las jornadas que ya se ingirieron en JSON, sin volver a lla
 
 Crea dos bases, `fantasy` (de trabajo) y `fantasy_tests` (solo para los tests), con el usuario `fantasy` y la contraseña `fantasy`, que son credenciales de desarrollo. Los datos se guardan en un volumen y sobreviven a `docker compose down`. `docker compose down -v` borra el volumen, y al volver a levantarla las dos bases se crean vacías.
 
+### Revisar los nombres eliminados
+
+Los nombres que la resolución no asigna a ningún jugador se eliminan con sus insights. Para corregirlos a mano:
+
+```bash
+fantasy-copilot revisar --jornada 15 --temporada 2026
+```
+
+escribe `datos/revision/2026-15.json` con cada nombre eliminado, su cita, el motivo y hasta cinco candidatos de la lista oficial. Rellena `jugador_id` (el identificador de Transfermarkt que aparece en los candidatos) en los que sepas y deja `null` en el resto; después:
+
+```bash
+fantasy-copilot revisar --aplicar datos/revision/2026-15.json
+```
+
+guarda cada corrección como alias del jugador en la temporada (las jornadas siguientes ya no preguntan al modelo por ese nombre) y recupera sus insights en esa jornada. No llama a ningún modelo y se puede repetir.
+
 ## Variables de entorno
 
 Se leen del entorno o del fichero `.env` del directorio desde el que se ejecuta el comando.
