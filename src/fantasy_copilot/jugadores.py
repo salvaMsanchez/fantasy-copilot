@@ -75,6 +75,15 @@ def _leer(motor, temporada: int) -> list[dict]:
         return [dict(fila) for fila in filas]
 
 
+def leer_jugadores(bd_url: str, temporada: int) -> list[dict]:
+    """La lista oficial guardada de la temporada, sin descargar nada; vacía si no está."""
+    motor = crear_motor(bd_url)
+    try:
+        return _leer(motor, temporada)
+    finally:
+        motor.dispose()
+
+
 def _guardar(motor, temporada: int, jugadores: list[dict]) -> None:
     with motor.begin() as conexion:
         conexion.execute(
